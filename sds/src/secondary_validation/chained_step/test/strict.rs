@@ -176,3 +176,115 @@ fn compiled_chain_records_its_required_version() {
         Some(1)
     );
 }
+
+fn assert_literal_names_variable(config: &JsonValue, expected_input: &str, expected_literal: &str) {
+    let error = strict_error(config);
+    match &error {
+        ChainValidationError::LiteralNamesVariable {
+            input,
+            literal,
+            step_index: 1,
+            ..
+        } => {
+            assert_eq!(input, expected_input);
+            assert_eq!(literal, expected_literal);
+        }
+        other => panic!("expected literal_names_variable at step 1, got {other:?}"),
+    }
+    let message = error.to_string();
+    assert!(message.contains("literal_names_variable"), "{message}");
+    assert!(
+        message.contains(&format!("${expected_literal}")),
+        "{message}"
+    );
+}
+
+#[test]
+fn literal_spelled_like_global_match_is_rejected() {
+    assert_literal_names_variable(
+        &chain_failing_at_step_1(check(
+            "Compare",
+            json!({"a": "$GLOBAL_MATCH", "b": "GLOBAL_MATCH", "operator": "!="}),
+        )),
+        "b",
+        "GLOBAL_MATCH",
+    );
+}
+
+#[test]
+fn literal_spelled_like_defined_variable_is_rejected() {
+    assert_literal_names_variable(
+        &chain(vec![
+            step(
+                "Extract",
+                json!({"param": "$GLOBAL_MATCH", "slice": "[0:3]"}),
+                json!("head"),
+            ),
+            check(
+                "Compare",
+                json!({"a": "$GLOBAL_MATCH", "b": "head", "operator": "="}),
+            ),
+        ]),
+        "b",
+        "head",
+    );
+}
+
+#[test]
+fn literal_naming_no_variable_passes() {
+    assert_eq!(
+        validate_chain_strict(&chain(vec![check(
+            "Compare",
+            json!({"a": "$GLOBAL_MATCH", "b": "foo", "operator": "="}),
+        )])),
+        Ok(())
+    );
+}
+
+fn assert_constant_step(config: &JsonValue, expected_step: usize) {
+    let error = strict_error(config);
+    match &error {
+        ChainValidationError::ConstantStep { step_index, .. } => {
+            assert_eq!(*step_index, expected_step)
+        }
+        other => panic!("expected constant_step, got {other:?}"),
+    }
+    assert!(error.to_string().contains("constant_step"), "{error}");
+}
+
+#[test]
+fn check_on_literals_only_is_rejected() {
+    assert_constant_step(
+        &chain_failing_at_step_1(check(
+            "Compare",
+            json!({"a": "foo", "b": "bar", "operator": "="}),
+        )),
+        1,
+    );
+}
+
+#[test]
+fn format_without_placeholders_is_rejected() {
+    assert_constant_step(
+        &chain(vec![step("Format", json!({"template": "foo"}), json!("x"))]),
+        0,
+    );
+}
+
+#[test]
+fn step_mixing_a_literal_and_a_derived_value_passes() {
+    assert_eq!(
+        validate_chain_strict(&chain(vec![
+            step(
+                "Format",
+                json!({"template": "foo{GLOBAL_MATCH}"}),
+                json!("prefixed"),
+            ),
+            check(
+                "Compare",
+                json!({"a": "$prefixed", "b": "foo", "operator": "!="})
+            ),
+        ])),
+        Ok(())
+    );
+}

@@ -99,6 +99,7 @@ pub struct CompiledChain {
     literals: Vec<u8>,
     declared_version: u32,
     required_version: Option<since::FeatureRequirement>,
+    suspicious_step: Option<ChainValidationError>,
 }
 
 impl CompiledChain {

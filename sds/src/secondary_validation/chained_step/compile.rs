@@ -113,6 +113,21 @@ pub enum ChainValidationError {
         step_index: Option<usize>,
         step_name: Option<String>,
     },
+    /// A data input is a literal spelled exactly like a variable in scope, which is almost always
+    /// a forgotten `$` (`"GLOBAL_MATCH"` instead of `"$GLOBAL_MATCH"`). It compiles, but compares
+    /// or checks the variable's name instead of its value.
+    LiteralNamesVariable {
+        input: String,
+        literal: String,
+        step_index: usize,
+        step_name: Option<String>,
+    },
+    /// A step reads nothing derived from `$GLOBAL_MATCH`, so a check is always true or always
+    /// false and an output is the same for every match.
+    ConstantStep {
+        step_index: usize,
+        step_name: Option<String>,
+    },
 }
 
 impl fmt::Display for ChainValidationError {
@@ -130,6 +145,27 @@ impl fmt::Display for ChainValidationError {
                 write!(
                     f,
                     "under_declared_version: {feature} requires version {required}, but the chain declares version {declared}"
+                )
+            }
+            ChainValidationError::LiteralNamesVariable {
+                input,
+                literal,
+                step_index,
+                step_name,
+            } => {
+                write_location(f, Some(*step_index), step_name.as_deref())?;
+                write!(
+                    f,
+                    "literal_names_variable: input `{input}` is the literal {literal:?}, which names a variable (did you mean `${literal}`?)"
+                )
+            }
+            ChainValidationError::ConstantStep {
+                step_index,
+                step_name,
+            } => {
+                write_location(f, Some(*step_index), step_name.as_deref())?;
+                f.write_str(
+                    "constant_step: the step reads nothing derived from `$GLOBAL_MATCH`, so its result is the same for every match",
                 )
             }
         }
@@ -195,14 +231,17 @@ pub fn compile_chain(config: &JsonValue) -> Result<CompiledChain, ChainCompileEr
         literals: builder.literals,
         declared_version,
         required_version: builder.requirement,
+        suspicious_step: builder.suspicious_step,
     })
 }
 
-/// Rejects everything [`compile_chain`] would refuse or fall back on, plus chains whose declared
-/// `version` is lower than a feature they use.
+/// Rejects everything [`compile_chain`] would refuse or fall back on, chains whose declared
+/// `version` is lower than a feature they use, and chains that compile but are almost certainly
+/// not what the author meant (see [`ChainValidationError`]).
 pub fn validate_chain_strict(config: &JsonValue) -> Result<(), ChainValidationError> {
     let chain = compile_chain(config).map_err(ChainValidationError::Compile)?;
-    check_declared_version(chain.declared_version, chain.required_version.as_ref())
+    check_declared_version(chain.declared_version, chain.required_version.as_ref())?;
+    chain.suspicious_step.map_or(Ok(()), Err)
 }
 
 pub(crate) fn check_declared_version(
@@ -266,8 +305,9 @@ fn compile_steps(
     }
     let mut compiled = Vec::with_capacity(steps.len());
     for (index, step) in steps.iter().enumerate() {
-        builder.current_step = (Some(index), None);
+        builder.begin_step(index);
         compiled.push(compile_step(step, builder)?);
+        builder.end_step(index);
     }
     builder.current_step = (None, None);
     Ok(compiled)
@@ -365,6 +405,11 @@ pub(crate) struct ChainBuilder {
     regex_count: usize,
     requirement: Option<FeatureRequirement>,
     current_step: (Option<usize>, Option<String>),
+    /// A step reading no variable is constant. Reading a variable that is itself constant is not
+    /// tracked: the step that defined it was already reported, and only the first finding is kept.
+    current_step_reads_variable: bool,
+    /// The first finding for [`validate_chain_strict`]; the runtime ignores it.
+    suspicious_step: Option<ChainValidationError>,
 }
 
 impl ChainBuilder {
@@ -378,6 +423,41 @@ impl ChainBuilder {
             regex_count: 0,
             requirement: None,
             current_step: (None, None),
+            current_step_reads_variable: false,
+            suspicious_step: None,
+        }
+    }
+
+    fn begin_step(&mut self, index: usize) {
+        self.current_step = (Some(index), None);
+        self.current_step_reads_variable = false;
+    }
+
+    fn end_step(&mut self, index: usize) {
+        if !self.current_step_reads_variable {
+            self.report_suspicious(ChainValidationError::ConstantStep {
+                step_index: index,
+                step_name: self.current_step.1.clone(),
+            });
+        }
+    }
+
+    fn report_suspicious(&mut self, finding: ChainValidationError) {
+        if self.suspicious_step.is_none() {
+            self.suspicious_step = Some(finding);
+        }
+    }
+
+    fn check_literal_operand(&mut self, input: &str, literal: &str) {
+        if let (Some(step_index), true) =
+            (self.current_step.0, self.variables.contains_key(literal))
+        {
+            self.report_suspicious(ChainValidationError::LiteralNamesVariable {
+                input: input.to_string(),
+                literal: literal.to_string(),
+                step_index,
+                step_name: self.current_step.1.clone(),
+            });
         }
     }
 
@@ -422,7 +502,7 @@ impl ChainBuilder {
         })
     }
 
-    pub fn variable(&self, name: &str) -> CompileResult<Operand> {
+    pub fn variable(&mut self, name: &str) -> CompileResult<Operand> {
         let Some(&slot) = self.variables.get(name) else {
             return fail(
                 FallbackReason::Malformed,
@@ -432,6 +512,7 @@ impl ChainBuilder {
         let Some(&ty) = self.slot_types.get(slot) else {
             return fail(FallbackReason::Malformed, format!("`${name}` has no slot"));
         };
+        self.current_step_reads_variable = true;
         Ok(Operand::slot(slot, ty))
     }
 
@@ -557,6 +638,7 @@ impl<'a> StepInputs<'a> {
             ),
             Reference::Variable(name) => builder.variable(name).map(Some),
             Reference::Literal(literal) => {
+                builder.check_literal_operand(key, literal);
                 let span = builder.add_literal(literal.as_bytes())?;
                 Ok(Some(Operand::constant(Value::Bytes(span))))
             }
