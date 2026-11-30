@@ -1,10 +1,10 @@
 //! `VerifyChecksum`: checks that `embedded` encodes the checksum of `payload`.
 //!
-//! Inputs: `payload` (bytes), `embedded` (bytes), `alg` (as in `Checksum`: `crc32`), `scheme`
-//! (`hex`, `base62`, `base58`, `base64`, `base64url`, `base64_nopad`, `base64url_nopad`), `endian`
-//! (`big`, the default, or `little`; hex and base64 schemes only, `invalid_value` on base62 and
-//! base58). It has no
-//! result, so declaring an `output` is `malformed`.
+//! Inputs: `payload` (bytes), `embedded` (bytes), `alg` (as in `Checksum`: `crc32` or `crc32c`),
+//! `scheme` (`hex`, `base62`, `base58`, `base64`, `base64url`, `base64_nopad`,
+//! `base64url_nopad`), `endian` (`big`, the default, or `little`; hex and base64 schemes only,
+//! `invalid_value` on base62 and base58). It has no result, so declaring an `output` is
+//! `malformed`.
 //!
 //! `embedded` is decoded and compared with the checksum by value, instead of re-encoding the
 //! checksum and comparing text. That is why there is no `case`, `width` or comparison operator:
