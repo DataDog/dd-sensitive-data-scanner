@@ -2,6 +2,7 @@
 //! per-call scratch buffer, so evaluating a chain does not allocate once the thread-local buffers
 //! are warm.
 
+use super::compile::MAX_SLOTS;
 use crate::scanner::regex_rule::RegexCacheKey;
 use regex_automata::meta::Cache;
 use regex_automata::util::captures::Captures;
@@ -133,7 +134,9 @@ pub(crate) struct Frame<'a> {
     literals: &'a [u8],
     scratch: &'a mut Vec<u8>,
     pub regex_caches: &'a mut SecondaryMap<RegexCacheKey, RegexCacheEntry>,
-    slots: SmallVec<[Value; 8]>,
+    /// Sized to the compile-time slot limit so it never spills to the heap: a frame is built per
+    /// call, and a smaller inline capacity made every chain with more variables allocate.
+    slots: SmallVec<[Value; MAX_SLOTS]>,
 }
 
 impl<'a> Frame<'a> {
@@ -145,7 +148,8 @@ impl<'a> Frame<'a> {
         slot_count: usize,
         global_match: Value,
     ) -> Self {
-        let mut slots: SmallVec<[Value; 8]> = SmallVec::from_elem(Value::Int(0), slot_count);
+        let mut slots: SmallVec<[Value; MAX_SLOTS]> =
+            SmallVec::from_elem(Value::Int(0), slot_count);
         if let Some(first) = slots.first_mut() {
             *first = global_match;
         }

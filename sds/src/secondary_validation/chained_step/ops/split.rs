@@ -65,6 +65,7 @@ impl From<FrameFailure> for Failure {
 pub(crate) struct Split {
     param: Operand,
     separator: Span,
+    separator_can_overlap: bool,
     occurrence: i64,
     outputs: SmallVec<[(Part, usize); 2]>,
 }
@@ -83,6 +84,7 @@ impl Split {
                 "`separator` must not be empty",
             );
         }
+        let separator_can_overlap = can_overlap_itself(separator.as_bytes());
         let separator = builder.add_literal(separator.as_bytes())?;
         let occurrence = inputs.required_integer("occurrence")?;
         let outputs = outputs.parts("Split", PARTS, SlotType::Bytes, builder)?;
@@ -95,6 +97,7 @@ impl Split {
         Ok(Self {
             param,
             separator,
+            separator_can_overlap,
             occurrence,
             outputs,
         })
@@ -104,19 +107,23 @@ impl Split {
         let span = self.param.load_span(frame)?;
         let haystack = frame.bytes(span)?;
         let separator = frame.bytes(self.separator)?;
-        let index = if self.occurrence < 0 {
-            let count = occurrences(haystack, separator).count();
-            i64::try_from(count)
-                .ok()
-                .and_then(|count| count.checked_add(self.occurrence))
-                .and_then(|index| usize::try_from(index).ok())
-        } else {
-            usize::try_from(self.occurrence).ok()
+        let position = match usize::try_from(self.occurrence) {
+            Ok(index) => occurrences(haystack, separator).nth(index),
+            Err(_) if !self.separator_can_overlap => {
+                let index_from_end = usize::try_from(self.occurrence.unsigned_abs() - 1).ok();
+                index_from_end
+                    .and_then(|index| occurrences_from_end(haystack, separator).nth(index))
+            }
+            Err(_) => {
+                let count = occurrences(haystack, separator).count();
+                i64::try_from(count)
+                    .ok()
+                    .and_then(|count| count.checked_add(self.occurrence))
+                    .and_then(|index| usize::try_from(index).ok())
+                    .and_then(|index| occurrences(haystack, separator).nth(index))
+            }
         }
         .ok_or(Failure::OccurrenceNotFound)?;
-        let position = occurrences(haystack, separator)
-            .nth(index)
-            .ok_or(Failure::OccurrenceNotFound)?;
         let after_separator = position + separator.len();
         for &(part, slot) in &self.outputs {
             let (start, end) = match part {
@@ -132,14 +139,57 @@ impl Split {
     }
 }
 
+/// Whether two occurrences of `separator` can overlap, as `aa` does in `aaa`. Only then do the
+/// left-to-right non-overlapping occurrences differ from those found right to left, so every
+/// other separator (including any single byte) can resolve a negative `occurrence` from the end
+/// in one pass instead of counting from the start.
+fn can_overlap_itself(separator: &[u8]) -> bool {
+    (1..separator.len()).any(|shift| {
+        separator
+            .get(shift..)
+            .is_some_and(|suffix| separator.starts_with(suffix))
+    })
+}
+
+/// Start positions of the occurrences of a non-empty `separator` that cannot overlap itself,
+/// right to left.
+fn occurrences_from_end<'a>(
+    haystack: &'a [u8],
+    separator: &'a [u8],
+) -> impl Iterator<Item = usize> + 'a {
+    let mut end = haystack.len();
+    std::iter::from_fn(move || {
+        let position = rfind(haystack.get(..end)?, separator)?;
+        end = position;
+        Some(position)
+    })
+}
+
+/// Separators are almost always one byte, and comparing byte by byte avoids a slice comparison
+/// (a `memcmp` call) per position, which dominated the cost of a whole chain.
+fn find(haystack: &[u8], separator: &[u8]) -> Option<usize> {
+    match separator {
+        [byte] => haystack.iter().position(|candidate| candidate == byte),
+        _ => haystack
+            .windows(separator.len())
+            .position(|window| window == separator),
+    }
+}
+
+fn rfind(haystack: &[u8], separator: &[u8]) -> Option<usize> {
+    match separator {
+        [byte] => haystack.iter().rposition(|candidate| candidate == byte),
+        _ => haystack
+            .windows(separator.len())
+            .rposition(|window| window == separator),
+    }
+}
+
 /// Start positions of the non-overlapping occurrences of a non-empty `separator`, left to right.
 fn occurrences<'a>(haystack: &'a [u8], separator: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
     let mut next_start = 0;
     std::iter::from_fn(move || {
-        let offset = haystack
-            .get(next_start..)?
-            .windows(separator.len())
-            .position(|window| window == separator)?;
+        let offset = find(haystack.get(next_start..)?, separator)?;
         let position = next_start + offset;
         next_start = position + separator.len();
         Some(position)
@@ -193,6 +243,8 @@ mod test {
             ("_", -1, "abc_", "abc|"),
             // Non-overlapping, like Python: "aaaa".split("aa") has two separators, not three.
             ("aa", -1, "aaaa", "aa|"),
+            ("aa", -1, "aaa", "|a"),
+            ("ab", -2, "xabyabz", "x|yabz"),
         ] {
             evaluates_to(
                 &split_then_compare(separator, occurrence, expected),
