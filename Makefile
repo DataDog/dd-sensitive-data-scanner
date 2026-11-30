@@ -49,6 +49,8 @@ test-go: ## Test the golang lib.
 test-rust: ## Test the rust lib.
 	@echo "Testing rust lib"
 	cd sds && cargo test --lib --all-features
+	# Integration tests build every binary, and the AFL fuzz binaries (`sds-fuzz`) only link under `cargo afl`.
+	cd sds && cargo test --test chained_step_allocations --test chained_step_fuzz
 
 .PHONY: test-all
 test-all: test-rust test-go ## Test the rust lib and golang libs.

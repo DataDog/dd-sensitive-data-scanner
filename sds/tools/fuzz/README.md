@@ -30,3 +30,17 @@ with `--no-default-features`
 - If you get an error about "on-demand CPU frequency scaling" and don't want to follow the instructions to fix it, you
   can just set the `AFL_SKIP_CPUFREQ` environment variable to `true` to skip this step. Fuzzing will be a bit slower.
 - The scripts provided only run AFL on a single core. This can be improved in the future to utilize more cores.
+
+## ChainedStepValidator target
+
+`src/chained_step.rs` (binary `fuzz_chained_step`) fuzzes chained-step validator configs and the tokens they
+validate. The fuzz bytes are read as a stream of decisions (see `src/chained_step_fuzz.rs`), so most inputs
+produce chains that compile and run. It checks that nothing panics, that a rule with a valid `default_response`
+always loads, that strictly valid chains load, that evaluation is deterministic across calls and cache clears,
+and that the GitHub and Atlassian parity chains agree with the hand-written validators.
+
+- AFL: `cargo afl build --release --features sds-fuzz --bin fuzz_chained_step`, then
+  `cargo afl fuzz -i <seed dir> -o out ../../target/release/fuzz_chained_step`. Any file works as a seed.
+- Without AFL: `tests/chained_step_fuzz.rs` replays the same target on seeded inputs. It runs in `make test-rust`;
+  set `CHAINED_STEP_FUZZ_RUNS` (default 3000) for a longer run, e.g.
+  `CHAINED_STEP_FUZZ_RUNS=1000000 cargo test --release --test chained_step_fuzz`.
