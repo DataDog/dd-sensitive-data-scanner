@@ -8,6 +8,7 @@ mod codec;
 mod compare;
 mod extract;
 mod format;
+mod numeric;
 mod regex_match;
 mod split;
 mod verify_checksum;

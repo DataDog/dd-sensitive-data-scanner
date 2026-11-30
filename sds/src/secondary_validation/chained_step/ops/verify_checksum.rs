@@ -1,16 +1,18 @@
 //! `VerifyChecksum`: checks that `embedded` encodes the checksum of `payload`.
 //!
 //! Inputs: `payload` (bytes), `embedded` (bytes), `alg` (as in `Checksum`: `crc32`), `scheme`
-//! (`hex`, `base62`, `base64`, `base64url`, `base64_nopad`, `base64url_nopad`), `endian` (`big`,
-//! the default, or `little`; hex and base64 schemes only, `invalid_value` on base62). It has no
+//! (`hex`, `base62`, `base58`, `base64`, `base64url`, `base64_nopad`, `base64url_nopad`), `endian`
+//! (`big`, the default, or `little`; hex and base64 schemes only, `invalid_value` on base62 and
+//! base58). It has no
 //! result, so declaring an `output` is `malformed`.
 //!
 //! `embedded` is decoded and compared with the checksum by value, instead of re-encoding the
 //! checksum and comparing text. That is why there is no `case`, `width` or comparison operator:
 //! - hex and base64: `embedded` must decode to exactly `bits / 8` bytes (4 for crc32), read in
 //!   `endian` order. Hex accepts either case.
-//! - base62: the numeric value is compared, so leading zero digits are not required. The rule's
-//!   regex pins the checksum length, which is what keeps a short encoding from matching.
+//! - base62 and base58: the numeric value is compared, so leading zero digits are not required.
+//!   The rule's regex pins the checksum length, which is what keeps a short encoding from
+//!   matching.
 //!
 //! Runtime failures (see [`Failure::class`]):
 //! - `embedded` does not decode under `scheme`: **negative**;
@@ -91,10 +93,13 @@ impl VerifyChecksum {
         let algorithm = inputs.required_choice("alg", ALGORITHMS, builder)?;
         let scheme = inputs.required_choice("scheme", SCHEMES, builder)?;
         let endian = inputs.choice("endian", ENDIANS, builder)?;
-        if endian.is_some() && scheme == Scheme::Base62 {
+        if let (Some(_), Scheme::Numeric(base)) = (endian, scheme) {
             return fail(
                 FallbackReason::InvalidValue,
-                "`endian` does not apply to `base62`, which encodes the numeric value",
+                format!(
+                    "`endian` does not apply to `{}`, which encodes the numeric value",
+                    base.name()
+                ),
             );
         }
         outputs.none("VerifyChecksum")?;
@@ -115,7 +120,9 @@ impl VerifyChecksum {
         let byte_len = usize::from(self.algorithm.bits() / 8);
         let mut buffer = [0u8; 9];
         let embedded_value = match self.scheme {
-            Scheme::Base62 => base62::decode(embedded).map_err(|_| Failure::Undecodable)?,
+            Scheme::Numeric(base) => {
+                u128::from(base.decode(embedded).map_err(|_| Failure::Undecodable)?)
+            }
             Scheme::Hex => {
                 if embedded.len() != byte_len * 2 {
                     return Err(Failure::WrongLength);

@@ -1,6 +1,7 @@
 //! Target-rule formats from the credential-rules survey, exercised with fake tokens that have the
-//! same structure as the real ones. Each checksum is computed in the test with `crc32fast` and the
-//! reference encoders (`base62`, `base64`, `format!`), independently of the chain under test.
+//! same structure as the real ones. Each checksum is computed in the test with `crc32fast`, a
+//! bitwise CRC-32C and the reference encoders (`base62`, `bitcoin`'s base58, `base64`, `format!`),
+//! independently of the chain under test.
 
 use super::{check, compiled, step};
 use crate::secondary_validation::chained_step::ChainOutcome;
@@ -187,5 +188,50 @@ fn confluent_style_token() {
         make_confluent_style_token,
         10,
         "FKCF",
+    );
+}
+
+/// Bitwise, so it is independent of the engine's table-driven CRC-32C.
+fn crc32c_reference(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(!0u32, |mut crc, &byte| {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0x82F6_3B78
+            } else {
+                crc >> 1
+            };
+        }
+        crc
+    })
+}
+
+/// The 6-digit base58 value of a 32-bit checksum. The Bitcoin encoder writes leading zero bytes as
+/// `1`, the zero digit, so the value is unchanged; padding with `1` keeps it unchanged too.
+fn base58_digits(value: u32) -> String {
+    format!("{:1>6}", bitcoin::base58::encode(&value.to_be_bytes()))
+}
+
+/// A token ending in the CRC-32C of everything before it, written as 6 base58 digits.
+fn crc32c_base58_trailer_chain() -> JsonValue {
+    json!({"version": 1, "steps": [
+        step("Extract", json!({"param": "$GLOBAL_MATCH", "slice": "[:-6]"}), json!("payload")),
+        step("Extract", json!({"param": "$GLOBAL_MATCH", "slice": "[-6:]"}), json!("embedded")),
+        check("VerifyChecksum", json!({
+            "payload": "$payload", "embedded": "$embedded", "alg": "crc32c", "scheme": "base58"})),
+    ]})
+}
+
+#[test]
+fn crc32c_base58_trailer_token() {
+    assert_target(
+        &crc32c_base58_trailer_chain(),
+        |body| {
+            let payload = format!("fk_{body}");
+            let checksum = base58_digits(crc32c_reference(payload.as_bytes()));
+            format!("{payload}{checksum}")
+        },
+        5,
+        "abc",
     );
 }
