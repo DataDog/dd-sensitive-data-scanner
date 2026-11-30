@@ -718,6 +718,18 @@ impl<'a> StepInputs<'a> {
             .map_or_else(|| missing(key), Ok)
     }
 
+    /// A configuration input given as a JSON object, e.g. JSONParse's `require`.
+    pub fn object(&self, key: &str) -> CompileResult<Option<&'a Map<String, JsonValue>>> {
+        match self.raw(key) {
+            None => Ok(None),
+            Some(JsonValue::Object(map)) => Ok(Some(map)),
+            Some(other) => fail(
+                FallbackReason::InvalidValue,
+                format!("input `{key}` must be an object, got {}", json_kind(other)),
+            ),
+        }
+    }
+
     pub fn required_integer(&self, key: &str) -> CompileResult<i64> {
         let Some(value) = self.raw(key) else {
             return missing(key);

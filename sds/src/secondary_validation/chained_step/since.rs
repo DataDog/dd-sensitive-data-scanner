@@ -31,6 +31,7 @@ pub(crate) enum OpKind {
     Encode,
     Decode,
     Compare,
+    JsonParse,
 }
 
 pub(crate) const OPS: SinceTable<OpKind> = &[
@@ -44,6 +45,7 @@ pub(crate) const OPS: SinceTable<OpKind> = &[
     ("Encode", OpKind::Encode, 1),
     ("Decode", OpKind::Decode, 1),
     ("Compare", OpKind::Compare, 1),
+    ("JSONParse", OpKind::JsonParse, 1),
 ];
 
 pub(crate) fn lookup<T: Copy>(table: SinceTable<T>, name: &str) -> Option<(T, u32)> {

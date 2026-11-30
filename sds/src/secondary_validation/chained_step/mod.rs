@@ -37,7 +37,9 @@
 //! - single-result ops (Extract, Format, Checksum, Encode, Decode): `"output": "crc"`;
 //! - Split: `"output": {"before": "head", "after": "tail"}`, with at least one of the two;
 //! - RegexMatch: `"captures": {"body": "body_group"}`, mapping variables to named groups;
-//! - checks (Charset, Compare, VerifyChecksum): neither `output` nor `captures`.
+//! - JSONParse: `"captures": {"org": "/org"}`, mapping variables to field paths;
+//! - checks (Charset, Compare, VerifyChecksum): neither `output` nor `captures`; JSONParse can be
+//!   a pure check too.
 //!
 //! # Versioning
 //!
