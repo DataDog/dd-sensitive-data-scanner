@@ -35,7 +35,7 @@ use crate::secondary_validation::chained_step::compile::{
 };
 use crate::secondary_validation::chained_step::since::SinceTable;
 use crate::secondary_validation::chained_step::value::{
-    Frame, FrameFailure, RegexCacheEntry, SlotType, Value,
+    Frame, FrameFailure, RegexCacheEntry, SlotType, Span, Value,
 };
 use crate::validation::validate_and_create_regex;
 use regex_automata::{Anchored, Input, PatternID};
@@ -108,25 +108,7 @@ impl RegexMatch {
         let mode = inputs
             .choice("mode", MODES, builder)?
             .unwrap_or(Mode::Match);
-        // Validating the bare pattern first guarantees that wrapping it cannot change how it
-        // parses (an unbalanced `)` would otherwise escape the wrapper group).
-        if let Err(error) = validate_and_create_regex(pattern) {
-            return fail(
-                FallbackReason::InvalidValue,
-                format!("invalid `pattern`: {error}"),
-            );
-        }
-        let full_match_pattern = format!("(?:{pattern})\\z");
-        let regex = match get_memoized_regex(&full_match_pattern, validate_and_create_regex) {
-            Ok(regex) => regex,
-            Err(error) => {
-                return fail(
-                    FallbackReason::InvalidValue,
-                    format!("invalid `pattern`: {error}"),
-                );
-            }
-        };
-        builder.register_regex()?;
+        let regex = compile_full_match(pattern, "pattern", builder)?;
         let group_info = regex.group_info();
         let requested = outputs.captures("RegexMatch")?;
         if mode == Mode::NotMatch && !requested.is_empty() {
@@ -155,28 +137,17 @@ impl RegexMatch {
 
     pub fn run(&self, frame: &mut Frame<'_>) -> Result<(), Failure> {
         let span = self.param.load_span(frame)?;
-        let (haystack, regex_caches) = frame.bytes_and_regex_caches(span)?;
-        let entry = regex_caches
-            .entry(self.regex.cache_key)
-            .ok_or(Failure::CacheUnavailable)?
-            .or_insert_with(|| RegexCacheEntry {
-                cache: self.regex.create_cache(),
-                captures: self.regex.create_captures(),
-            });
-        let input = Input::new(haystack).anchored(Anchored::Yes);
-        let haystack_len = haystack.len();
-
         if self.captures.is_empty() {
-            let is_full_match = self
-                .regex
-                .search_half_with(&mut entry.cache, &input)
-                .is_some_and(|half_match| half_match.offset() == haystack_len);
-            return match (self.mode, is_full_match) {
+            return match (self.mode, is_full_match(&self.regex, frame, span)?) {
                 (Mode::Match, true) | (Mode::NotMatch, false) => Ok(()),
                 (Mode::Match, false) => Err(Failure::NoMatch),
                 (Mode::NotMatch, true) => Err(Failure::UnexpectedMatch),
             };
         }
+        let (haystack, regex_caches) = frame.bytes_and_regex_caches(span)?;
+        let entry = cache_entry(&self.regex, regex_caches)?;
+        let input = Input::new(haystack).anchored(Anchored::Yes);
+        let haystack_len = haystack.len();
 
         self.regex
             .search_captures_with(&mut entry.cache, &input, &mut entry.captures);
@@ -204,6 +175,65 @@ impl RegexMatch {
         }
         Ok(())
     }
+}
+
+/// Compiles `pattern` (input `key`) so that a match must cover the whole value, and counts it
+/// against the chain's regex limit. Shared by RegexMatch and JSONParse's `RegexMatch` requirement.
+pub(super) fn compile_full_match(
+    pattern: &str,
+    key: &str,
+    builder: &mut ChainBuilder,
+) -> CompileResult<SharedRegex> {
+    // Validating the bare pattern first guarantees that wrapping it cannot change how it
+    // parses (an unbalanced `)` would otherwise escape the wrapper group).
+    if let Err(error) = validate_and_create_regex(pattern) {
+        return fail(
+            FallbackReason::InvalidValue,
+            format!("invalid `{key}`: {error}"),
+        );
+    }
+    let full_match_pattern = format!("(?:{pattern})\\z");
+    let regex = match get_memoized_regex(&full_match_pattern, validate_and_create_regex) {
+        Ok(regex) => regex,
+        Err(error) => {
+            return fail(
+                FallbackReason::InvalidValue,
+                format!("invalid `{key}`: {error}"),
+            );
+        }
+    };
+    builder.register_regex()?;
+    Ok(regex)
+}
+
+fn cache_entry<'a>(
+    regex: &SharedRegex,
+    regex_caches: &'a mut slotmap::SecondaryMap<
+        crate::scanner::regex_rule::RegexCacheKey,
+        RegexCacheEntry,
+    >,
+) -> Result<&'a mut RegexCacheEntry, Failure> {
+    Ok(regex_caches
+        .entry(regex.cache_key)
+        .ok_or(Failure::CacheUnavailable)?
+        .or_insert_with(|| RegexCacheEntry {
+            cache: regex.create_cache(),
+            captures: regex.create_captures(),
+        }))
+}
+
+/// Whether `regex` (from [`compile_full_match`]) matches the whole of `span`.
+pub(super) fn is_full_match(
+    regex: &SharedRegex,
+    frame: &mut Frame<'_>,
+    span: Span,
+) -> Result<bool, Failure> {
+    let (haystack, regex_caches) = frame.bytes_and_regex_caches(span)?;
+    let entry = cache_entry(regex, regex_caches)?;
+    let input = Input::new(haystack).anchored(Anchored::Yes);
+    Ok(regex
+        .search_half_with(&mut entry.cache, &input)
+        .is_some_and(|half_match| half_match.offset() == haystack.len()))
 }
 
 #[cfg(test)]
