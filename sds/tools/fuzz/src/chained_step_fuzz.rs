@@ -84,8 +84,47 @@ const TOKEN_CHARS: &[char] = &[
 ];
 
 fn token(choices: &mut Choices) -> String {
-    choices.text(TOKEN_CHARS, 48)
+    match choices.one_in(4) {
+        true => json_token(choices),
+        false => choices.text(TOKEN_CHARS, 48),
+    }
 }
+
+const JSON_KEYS: &[&str] = &["k", "org", "m", "r", "a~b", "a/b"];
+const JSON_SCALARS: &[&str] = &[
+    "\"x\"",
+    "\"x\\u0079\"",
+    "7",
+    "null",
+    "true",
+    "\"\"",
+    "[1,2]",
+];
+
+/// Mostly well-formed JSON objects over a few keys, nested and with escapes, so JSONParse paths
+/// and requirements meet both matching and non-matching documents. Some are cut short.
+fn json_token(choices: &mut Choices) -> String {
+    fn object(choices: &mut Choices, depth: usize) -> String {
+        let members: Vec<String> = (0..choices.below(4))
+            .map(|_| {
+                let key = choices.pick(JSON_KEYS);
+                let value = match depth < 3 && choices.one_in(3) {
+                    true => object(choices, depth + 1),
+                    false => choices.pick(JSON_SCALARS).to_string(),
+                };
+                format!("\"{key}\":{value}")
+            })
+            .collect();
+        format!("{{{}}}", members.join(","))
+    }
+    let mut json = object(choices, 0);
+    if choices.one_in(8) {
+        json.truncate(choices.below(json.len() + 1));
+    }
+    json
+}
+
+const JSON_PATHS: &[&str] = &["k", "org", "/m/r", "/m", "/a~0b", "/a~1b", "missing"];
 
 // ---- Random chains ----
 
@@ -187,7 +226,7 @@ fn random_step(choices: &mut Choices, scope: &mut Scope) -> JsonValue {
     let sloppy = choices.one_in(16);
     let mut input = Map::new();
     let mut step = Map::new();
-    let op = match choices.below(10) {
+    let op = match choices.below(11) {
         0 => {
             input.insert("param".into(), data_input(choices, scope, false));
             let slice = match sloppy && choices.one_in(2) {
@@ -316,6 +355,32 @@ fn random_step(choices: &mut Choices, scope: &mut Scope) -> JsonValue {
             }
             step.insert("output".into(), json!(scope.define(as_int)));
             "Decode"
+        }
+        9 => {
+            input.insert("param".into(), data_input(choices, scope, false));
+            let mut require = Map::new();
+            for _ in 0..choices.below(3) {
+                let requirement = match choices.below(3) {
+                    0 => json!({"type": "Present"}),
+                    1 => json!({"type": "ExactValue", "config": choices.pick(&["x", "xy", "7"])}),
+                    _ => json!({"type": "RegexMatch", "config": choices.pick(&["[a-z]+", "x.*"])}),
+                };
+                require.insert(choices.pick(JSON_PATHS).to_string(), requirement);
+            }
+            if sloppy {
+                require.insert("k".into(), json!({"type": "NotExpired"}));
+            }
+            if !require.is_empty() {
+                input.insert("require".into(), JsonValue::Object(require));
+            }
+            let mut captures = Map::new();
+            for _ in 0..choices.below(3) {
+                captures.insert(scope.define(false), json!(choices.pick(JSON_PATHS)));
+            }
+            if !captures.is_empty() {
+                step.insert("captures".into(), JsonValue::Object(captures));
+            }
+            "JSONParse"
         }
         _ => {
             let int = !scope.ints.is_empty() && choices.one_in(3);

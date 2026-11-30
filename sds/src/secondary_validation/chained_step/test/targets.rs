@@ -6,7 +6,7 @@
 use super::{check, compiled, step};
 use crate::secondary_validation::chained_step::ChainOutcome;
 use base64::Engine;
-use base64::engine::general_purpose::STANDARD_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use serde_json::{Value as JsonValue, json};
 
 const FAKE_BODIES: [&str; 4] = [
@@ -233,5 +233,76 @@ fn crc32c_base58_trailer_token() {
         },
         5,
         "abc",
+    );
+}
+
+fn assert_json_token(
+    chain: &JsonValue,
+    make_token: impl Fn(&str) -> String,
+    cases: &[(&str, ChainOutcome)],
+) {
+    let chain = compiled(chain);
+    for &(json, expected) in cases {
+        let token = make_token(json);
+        assert_eq!(chain.evaluate(&token), expected, "{json} as {token}");
+    }
+}
+
+/// `fk_<base64 JSON object>`, which must hold `a`, `b` and the nested `/c/d`.
+fn prefixed_json_chain() -> JsonValue {
+    json!({"version": 1, "steps": [
+        step("Extract", json!({"param": "$GLOBAL_MATCH", "slice": "[3:]"}), json!("encoded")),
+        step("Decode", json!({"param": "$encoded", "scheme": "base64"}), json!("payload")),
+        check("JSONParse", json!({"param": "$payload", "require": {
+            "a": {"type": "Present"}, "b": {"type": "Present"}, "/c/d": {"type": "Present"}}})),
+    ]})
+}
+
+#[test]
+fn prefixed_json_token() {
+    assert_json_token(
+        &prefixed_json_chain(),
+        |json| format!("fk_{}", STANDARD.encode(json)),
+        &[
+            (r#"{"a":"x","b":1,"c":{"d":true}}"#, ChainOutcome::Valid),
+            (
+                r#"{"c":{"d":null},"b":1,"e":[],"a":"x"}"#,
+                ChainOutcome::Valid,
+            ),
+            (r#"{"a":"x","b":1}"#, ChainOutcome::Invalid),
+            (r#"{"a":"x","b":1,"c":"d"}"#, ChainOutcome::Invalid),
+            ("a=x;b=1", ChainOutcome::Invalid),
+        ],
+    );
+    assert_eq!(
+        compiled(&prefixed_json_chain()).evaluate("fk_not*base64"),
+        ChainOutcome::Invalid
+    );
+}
+
+/// `fk.<base64url JSON, no padding>.<signature>`, whose `a` must be lowercase letters.
+fn dotted_json_segment_chain() -> JsonValue {
+    json!({"version": 1, "steps": [
+        step("Split", json!({"param": "$GLOBAL_MATCH", "separator": ".", "occurrence": 0}),
+            json!({"after": "rest"})),
+        step("Split", json!({"param": "$rest", "separator": ".", "occurrence": 0}),
+            json!({"before": "encoded"})),
+        step("Decode", json!({"param": "$encoded", "scheme": "base64url_nopad"}), json!("payload")),
+        check("JSONParse", json!({"param": "$payload", "require": {
+            "a": {"type": "RegexMatch", "config": "[a-z]+"}}})),
+    ]})
+}
+
+#[test]
+fn dotted_json_segment_token() {
+    assert_json_token(
+        &dotted_json_segment_chain(),
+        |json| format!("fk.{}.sig", URL_SAFE_NO_PAD.encode(json)),
+        &[
+            (r#"{"a":"xyz"}"#, ChainOutcome::Valid),
+            (r#"{"b":1,"a":"x"}"#, ChainOutcome::Valid),
+            (r#"{"a":"xy1"}"#, ChainOutcome::Invalid),
+            (r#"{"b":"xyz"}"#, ChainOutcome::Invalid),
+        ],
     );
 }

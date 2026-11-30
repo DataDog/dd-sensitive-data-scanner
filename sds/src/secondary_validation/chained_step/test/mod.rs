@@ -265,7 +265,7 @@ fn unknown_fields_are_unknown_field() {
 #[test]
 fn unknown_op_is_unknown_op() {
     assert_fallback(
-        &chain(vec![check("JSONParse", json!({}))]),
+        &chain(vec![check("Teleport", json!({}))]),
         FallbackReason::UnknownOp,
     );
 }

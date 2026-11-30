@@ -7,7 +7,7 @@ mod chained_step;
 
 use chained_step::{
     atlassian, chain_validator, chain_validator_with_default, every_op_chain, every_op_tokens,
-    github,
+    github, json_payload_chain, json_payload_tokens,
 };
 use dd_sds::{DefaultResponse, Validator, validate_chain_strict};
 use serde_json::Value as JsonValue;
@@ -94,6 +94,7 @@ fn cases() -> Vec<Case> {
     let atlassian = atlassian();
     let github = github();
     let (every_op_valid, every_op_invalid) = every_op_tokens();
+    let (json_valid, json_invalid) = json_payload_tokens();
     vec![
         case(
             "atlassian",
@@ -112,6 +113,12 @@ fn cases() -> Vec<Case> {
             every_op_chain(),
             every_op_valid,
             every_op_invalid,
+        ),
+        case(
+            "json_payload",
+            json_payload_chain(),
+            json_valid,
+            json_invalid,
         ),
     ]
 }

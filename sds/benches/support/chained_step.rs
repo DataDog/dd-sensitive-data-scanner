@@ -121,6 +121,49 @@ pub fn every_op_tokens() -> (Vec<String>, Vec<String>) {
     (valid, invalid)
 }
 
+/// A token whose payload is base64url JSON carrying its own checksum, as JSON-payload rules do:
+/// `pre_<base64url of {"v":"1","org":<payload>,"crc":<crc32 of payload, hex>}>`.
+pub fn json_payload_chain() -> JsonValue {
+    json!({"version": 1, "steps": [
+        {"op": "Split", "input": {"param": "$GLOBAL_MATCH", "separator": "_", "occurrence": -1},
+         "output": {"after": "encoded"}},
+        {"op": "Decode", "input": {"param": "$encoded", "scheme": "base64url_nopad"},
+         "output": "payload"},
+        {"op": "JSONParse", "input": {"param": "$payload", "require": {
+            "v": {"type": "ExactValue", "config": "1"},
+            "org": {"type": "RegexMatch", "config": "[a-z]+"},
+            "crc": {"type": "Present"}}},
+         "captures": {"org": "org", "crc": "crc"}},
+        {"op": "VerifyChecksum", "input": {"payload": "$org", "embedded": "$crc",
+         "alg": "crc32", "scheme": "hex"}},
+    ]})
+}
+
+pub fn json_payload_tokens() -> (Vec<String>, Vec<String>) {
+    use base64::Engine;
+    let mut rng = Lcg(0x1500);
+    let token = |org: &str, crc: u32| {
+        let payload = format!(r#"{{"v":"1","org":"{org}","crc":"{crc:08x}"}}"#);
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload);
+        format!("pre_{encoded}")
+    };
+    let orgs: Vec<String> = (0..TOKENS_PER_SET)
+        .map(|_| {
+            let len = 3 + rng.below(20);
+            rng.string(LOWERCASE, len)
+        })
+        .collect();
+    let valid = orgs
+        .iter()
+        .map(|org| token(org, crc32fast::hash(org.as_bytes())))
+        .collect();
+    let invalid = orgs
+        .iter()
+        .map(|org| token(org, !crc32fast::hash(org.as_bytes())))
+        .collect();
+    (valid, invalid)
+}
+
 const LOWERCASE: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
 const ALPHANUMERIC: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const ATLASSIAN_BODY: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
