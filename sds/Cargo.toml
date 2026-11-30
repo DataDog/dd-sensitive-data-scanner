@@ -100,6 +100,10 @@ harness = false
 name = "multithreaded_scanning"
 harness = false
 
+[[bench]]
+name = "chained_step_validator"
+harness = false
+
 [[bin]]
 name = "fuzz"
 path = "tools/fuzz/src/main.rs"
