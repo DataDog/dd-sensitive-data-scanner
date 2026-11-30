@@ -9,6 +9,8 @@ ignore = [
   { id = "RUSTSEC-2025-0052", reason = "async-std is unmaintained but only pulled in transitively by the httpmock dev-dependency" },
   { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained but still a direct dependency with no patched release; migration to a maintained alternative tracked separately" },
   { id = "RUSTSEC-2026-0441", reason = "pin-utils is unmaintained (upstream archived, advisory covers all versions) but only pulled in transitively by futures-util" },
+  # No monero release supports curve25519-dalek 5.1, the fixed version.
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.x via monero; only the nightly AVX-512 backend is affected, and we build on stable without it" },
 ]
 
 [bans]
