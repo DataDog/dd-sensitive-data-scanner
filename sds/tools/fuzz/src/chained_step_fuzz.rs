@@ -134,6 +134,7 @@ const SCHEMES: &[&str] = &[
     "hex",
     "base62",
     "base58",
+    "bech32",
     "numeric",
     "raw",
     "base64",
@@ -143,7 +144,7 @@ const SCHEMES: &[&str] = &[
 ];
 /// `marvin32` needs a `seed` and the others reject one; sloppy steps get them mismatched.
 fn insert_algorithm(choices: &mut Choices, input: &mut Map<String, JsonValue>, sloppy: bool) {
-    let algorithm = choices.pick(&["crc32", "crc32c", "marvin32"]);
+    let algorithm = choices.pick(&["crc32", "crc32c", "bech32", "bech32m", "marvin32"]);
     input.insert("alg".into(), json!(algorithm));
     if (algorithm == "marvin32") != (sloppy && choices.one_in(2)) {
         let seed = match choices.one_in(4) {
@@ -174,7 +175,7 @@ fn insert_scheme(
 }
 
 fn is_numeric(scheme: &str) -> bool {
-    matches!(scheme, "base62" | "base58" | "numeric")
+    matches!(scheme, "base62" | "base58" | "bech32" | "numeric")
 }
 
 const BYTE_SCHEMES: &[&str] = &[
@@ -357,7 +358,7 @@ fn random_step(choices: &mut Choices, scope: &mut Scope) -> JsonValue {
         7 => {
             let int = !scope.ints.is_empty() && choices.one_in(2);
             input.insert("param".into(), data_input(choices, scope, int));
-            // `raw` has no byte form.
+            // `raw` and `bech32` have no byte form worth generating.
             let scheme = match int || sloppy {
                 true => choices.pick(SCHEMES),
                 false => choices.pick(BYTE_SCHEMES),

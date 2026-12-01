@@ -333,6 +333,35 @@ fn assert_fixed_token(
     );
 }
 
+/// An uppercase bech32 key, its checksum computed and decoded in separate steps. Generated with
+/// a Python bech32 encoder for a fake human-readable part.
+const FAKE_BECH32_KEY: &str =
+    "FAKE-SECRET-KEY-15FERYXHRDZ9M6Y09MR8WRERWZGJ6F8NTXVHXYRDLM5AAHN0T09NL9XGUET";
+
+#[test]
+fn bech32_key_checked_with_separate_steps() {
+    let chain = json!({"version": 1, "steps": [
+        step("Extract", json!({"param": "$GLOBAL_MATCH", "slice": "[:-6]"}), json!("payload")),
+        step("Extract", json!({"param": "$GLOBAL_MATCH", "slice": "[-6:]"}), json!("embedded")),
+        step("Checksum", json!({"param": "$payload", "alg": "bech32"}), json!("computed")),
+        step("Decode", json!({"param": "$embedded", "scheme": "bech32", "as": "int"}),
+            json!("embedded_value")),
+        check("Compare", json!({"a": "$computed", "b": "$embedded_value", "operator": "="})),
+    ]});
+    // Stays uppercase and in the bech32 alphabet, so only the checksum can reject it.
+    let corrupt = |token: &str, index: usize| -> String {
+        token
+            .char_indices()
+            .map(|(position, c)| match (position == index, c) {
+                (true, 'Q') => 'P',
+                (true, _) => 'Q',
+                (false, c) => c,
+            })
+            .collect()
+    };
+    assert_fixed_token(&chain, FAKE_BECH32_KEY, corrupt, 20, "NOSEPARATOR");
+}
+
 /// Marvin32 vectors generated with a Python port of Microsoft's reference (checked against its
 /// published vectors) and the fake seed `SdsTest0`. This one is the base64 of 29 random bytes
 /// followed by the little-endian Marvin32 of those bytes.

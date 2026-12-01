@@ -1,13 +1,14 @@
 //! `Checksum`: computes a checksum over the bytes of `param`.
 //!
 //! Inputs: `param` (bytes), `alg` and `seed`, as described in [`super::algorithm`]. The output
-//! is an int with `bits = 32`.
+//! is an int with the algorithm's width: `bits = 30` for bech32, 32 otherwise.
 //!
-//! Runtime failures (see [`Failure::class`]): none besides value-model failures, which are
-//! **errors**.
+//! Runtime failures (see [`Failure::class`]):
+//! - `param` isn't a valid input for the algorithm (only bech32 has such inputs): **negative**;
+//! - value-model failures: **errors**.
 
 use super::Operand;
-use super::algorithm::{Algorithm, compile_algorithm};
+use super::algorithm::{Algorithm, InvalidInput, compile_algorithm};
 use crate::secondary_validation::chained_step::FailureClass;
 use crate::secondary_validation::chained_step::compile::{
     ChainBuilder, CompileResult, StepInputs, StepOutputs,
@@ -19,14 +20,22 @@ pub(crate) const INPUT_KEYS: SinceTable<()> = &[("param", (), 1), ("alg", (), 1)
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Failure {
+    InvalidInput,
     Frame(FrameFailure),
 }
 
 impl Failure {
     pub fn class(self) -> FailureClass {
         match self {
+            Failure::InvalidInput => FailureClass::Negative,
             Failure::Frame(_) => FailureClass::Error,
         }
+    }
+}
+
+impl From<InvalidInput> for Failure {
+    fn from(_: InvalidInput) -> Self {
+        Failure::InvalidInput
     }
 }
 
@@ -67,7 +76,7 @@ impl Checksum {
 
     pub fn run(&self, frame: &mut Frame<'_>) -> Result<(), Failure> {
         let bytes = frame.bytes(self.param.load_span(frame)?)?;
-        let checksum = self.algorithm.compute(bytes);
+        let checksum = self.algorithm.compute(bytes)?;
         frame.store(self.output, Value::Int(checksum))?;
         Ok(())
     }
@@ -142,5 +151,16 @@ mod test {
             &checksum(json!({"param": "$GLOBAL_MATCH", "alg": "marvin32", "seed": "short"})),
             FallbackReason::InvalidValue,
         );
+    }
+
+    #[test]
+    fn input_that_is_not_bech32_is_negative() {
+        let config = chain(vec![step(
+            "Checksum",
+            json!({"param": "$GLOBAL_MATCH", "alg": "bech32"}),
+            json!("value"),
+        )]);
+        evaluates_to(&config, "abc1qpz", ChainOutcome::Valid);
+        evaluates_to(&config, "abc1qpb", ChainOutcome::Invalid);
     }
 }

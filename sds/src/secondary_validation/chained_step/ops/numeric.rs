@@ -1,16 +1,21 @@
 //! Positional encodings of an int's numeric value, used by tokens that store a checksum as digits
-//! rather than as bytes: base62 (as used by GitHub tokens), base58 (Bitcoin alphabet), and custom
+//! rather than as bytes: base62 (as used by GitHub tokens), base58 (Bitcoin alphabet), bech32
+//! (the 6 checksum characters of a bech32 string are the 30-bit checksum in base 32), and custom
 //! alphabets given by the rule. Leading zero digits don't change the value, so decoding accepts
-//! them and encoding pads with them.
+//! them and encoding pads with them. bech32 decodes in either case, since bech32 strings may be
+//! all uppercase, and encodes in lowercase.
 //!
 //! The byte form encodes up to 8 bytes as their big-endian number, each leading zero byte written
 //! as one zero digit (the base-x convention, also used by Bitcoin's base58 and Base62.Net).
+
+use super::algorithm::BECH32_ALPHABET;
 
 /// The named numeric schemes. Custom alphabets are built with [`NumericAlphabet::custom`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NumericBase {
     Base62,
     Base58,
+    Bech32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,8 +72,20 @@ impl NumericAlphabet {
         let (name, symbols): (&'static str, &[u8]) = match base {
             NumericBase::Base62 => ("base62", BASE62_ALPHABET),
             NumericBase::Base58 => ("base58", BASE58_ALPHABET),
+            NumericBase::Bech32 => ("bech32", BECH32_ALPHABET),
         };
-        let digits = digit_table(symbols);
+        let mut digits = digit_table(symbols);
+        if base == NumericBase::Bech32 {
+            for &symbol in symbols {
+                let value = digits
+                    .get(usize::from(symbol))
+                    .copied()
+                    .unwrap_or(NOT_A_DIGIT);
+                if let Some(slot) = digits.get_mut(usize::from(symbol.to_ascii_uppercase())) {
+                    *slot = value;
+                }
+            }
+        }
         Self {
             name,
             symbols: symbols.into(),
@@ -201,6 +218,21 @@ mod test {
 
     fn named(base: NumericBase) -> NumericAlphabet {
         NumericAlphabet::named(base)
+    }
+
+    #[test]
+    fn bech32_decodes_either_case_and_sizes_30_bit_values() {
+        let bech32 = named(NumericBase::Bech32);
+        // `qpzry9` are the digits 0 to 5, so `pz` is 1 * 32 + 2.
+        assert_eq!(bech32.decode(b"pz"), Ok(34));
+        assert_eq!(bech32.decode(b"PZ"), Ok(34));
+        assert_eq!(
+            bech32.decode(b"b"),
+            Err(NumericDecodeError::InvalidCharacter)
+        );
+        assert_eq!(bech32.max_digits(30), 6);
+        let mut buffer = [0; MAX_NUMERIC_DIGITS];
+        assert_eq!(bech32.encode(34, &mut buffer), b"pz");
     }
 
     #[test]

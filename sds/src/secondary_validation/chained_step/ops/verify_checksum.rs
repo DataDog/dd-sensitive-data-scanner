@@ -1,7 +1,7 @@
 //! `VerifyChecksum`: checks that `embedded` encodes the checksum of `payload`.
 //!
 //! Inputs: `payload` (bytes), `embedded` (bytes), `alg` and `seed` (as in `Checksum`, see
-//! [`super::algorithm`]), `scheme` (`hex`, `base62`, `base58`, `base64`, `base64url`,
+//! [`super::algorithm`]), `scheme` (`hex`, `base62`, `base58`, `bech32`, `base64`, `base64url`,
 //! `base64_nopad`, `base64url_nopad`), `endian` (`big`, the default, or `little`; hex and base64
 //! schemes only, `invalid_value` on numeric schemes). It has no result, so declaring an `output`
 //! is `malformed`.
@@ -10,17 +10,18 @@
 //! checksum and comparing text. That is why there is no `case`, `width` or comparison operator:
 //! - hex and base64: `embedded` must decode to exactly `bits / 8` bytes, rounded up (4 for every
 //!   current algorithm), read in `endian` order. Hex accepts either case.
-//! - numeric schemes (base62, base58, custom `numeric`): the numeric value is compared, so leading zero
+//! - numeric schemes (base62, base58, bech32): the numeric value is compared, so leading zero
 //!   digits are not required. The rule's regex pins the checksum length, which is what keeps a
 //!   short encoding from matching.
 //!
 //! Runtime failures (see [`Failure::class`]):
+//! - `payload` isn't a valid input for the algorithm (only bech32 has such inputs): **negative**;
 //! - `embedded` does not decode under `scheme`: **negative**;
 //! - `embedded` decodes to the wrong number of bytes: **negative**;
 //! - the decoded value differs from the checksum: **negative**.
 
 use super::Operand;
-use super::algorithm::{Algorithm, compile_algorithms};
+use super::algorithm::{Algorithm, InvalidInput, compile_algorithms};
 use super::codec::{
     ENDIANS, Endian, MAX_BASE64_INT_CHARS, Scheme, bytes_to_int, compile_scheme, decode_base64,
     decode_hex,
@@ -45,6 +46,7 @@ pub(crate) const INPUT_KEYS: SinceTable<()> = &[
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Failure {
+    InvalidPayload,
     Undecodable,
     WrongLength,
     Mismatch,
@@ -54,6 +56,7 @@ pub(crate) enum Failure {
 impl Failure {
     pub fn class(self) -> FailureClass {
         match self {
+            Failure::InvalidPayload => FailureClass::Negative,
             Failure::Undecodable => FailureClass::Negative,
             Failure::WrongLength => FailureClass::Negative,
             Failure::Mismatch => FailureClass::Negative,
@@ -65,6 +68,12 @@ impl Failure {
 impl From<FrameFailure> for Failure {
     fn from(failure: FrameFailure) -> Self {
         Failure::Frame(failure)
+    }
+}
+
+impl From<InvalidInput> for Failure {
+    fn from(_: InvalidInput) -> Self {
+        Failure::InvalidPayload
     }
 }
 
@@ -158,7 +167,7 @@ impl VerifyChecksum {
         };
         let payload = frame.bytes(self.payload.load_span(frame)?)?;
         for algorithm in &self.algorithms {
-            if u128::from(algorithm.compute(payload)) == embedded_value {
+            if u128::from(algorithm.compute(payload)?) == embedded_value {
                 return Ok(());
             }
         }

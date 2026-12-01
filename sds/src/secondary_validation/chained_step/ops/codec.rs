@@ -1,10 +1,11 @@
 //! `Encode` and `Decode`: text encodings of bytes and ints.
 //!
 //! Schemes: `hex`, `raw` (an int as its bytes), `base62` (alphabet `0-9A-Za-z`, as used by GitHub
-//! tokens), `base58` (Bitcoin alphabet), `numeric` (the digit set given in
+//! tokens), `base58` (Bitcoin alphabet), `bech32` (the bech32 alphabet
+//! `qpzry9x8gf2tvdw0s3jn54khce6mua7l`, decoded in either case), `numeric` (the digit set given in
 //! `alphabet`, at least 16 distinct printable ASCII symbols, the first being zero), `base64`,
-//! `base64url`, `base64_nopad`, `base64url_nopad`. base62, base58 and `numeric` are numeric
-//! schemes: they write an int's value. `alphabet` is required for `numeric` and rejected
+//! `base64url`, `base64_nopad`, `base64url_nopad`. base62, base58, bech32 and `numeric` are
+//! numeric schemes: they write an int's value. `alphabet` is required for `numeric` and rejected
 //! otherwise. Padded base64 schemes require canonical padding when decoding; `_nopad` schemes
 //! reject it.
 //!
@@ -102,6 +103,7 @@ const SCHEME_NAMES: SinceTable<SchemeName> = &[
     ("raw", SchemeName::Raw, 1),
     ("base62", SchemeName::Numeric(NumericBase::Base62), 1),
     ("base58", SchemeName::Numeric(NumericBase::Base58), 1),
+    ("bech32", SchemeName::Numeric(NumericBase::Bech32), 1),
     ("numeric", SchemeName::CustomNumeric, 1),
     ("base64", SchemeName::Base64(Base64Variant::Standard), 1),
     ("base64url", SchemeName::Base64(Base64Variant::UrlSafe), 1),

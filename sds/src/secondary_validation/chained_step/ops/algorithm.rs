@@ -1,6 +1,10 @@
 //! Checksum algorithms shared by `Checksum` and `VerifyChecksum`, selected with `alg`:
 //! - `crc32`: CRC-32/ISO-HDLC, the IEEE polynomial used by `crc32fast`;
 //! - `crc32c`: CRC-32C (Castagnoli);
+//! - `bech32` and `bech32m`: the checksum of a bech32 string (BIP-173 and BIP-350). The input is
+//!   the string without its 6 checksum characters, i.e. the human-readable part, the `1`
+//!   separator and the data part. The result is the 30-bit checksum, whose 6 characters are its
+//!   `bech32` numeric encoding;
 //! - `marvin32`: Microsoft's Marvin32, with the 8-character ASCII literal `seed` read big-endian
 //!   (`"Default0"` is `0x44656661756c7430`), as in Microsoft's identifiable keys.
 //!
@@ -8,6 +12,10 @@
 //! algorithms; a seed that isn't 8 ASCII characters is `invalid_value`. `VerifyChecksum` also
 //! accepts a list of up to 8 seeds, for key types whose service uses several: the checksum
 //! matches if it matches under any of them.
+//!
+//! The only runtime failure is a bech32 input that isn't a bech32 string: no `1` separator, an
+//! empty or invalid human-readable part, a data character outside the bech32 alphabet, or mixed
+//! case. Ops classify it as **negative**.
 
 use crate::secondary_validation::chained_step::compile::{
     ChainBuilder, CompileResult, FallbackReason, StepInputs, fail,
@@ -19,12 +27,16 @@ use smallvec::SmallVec;
 enum AlgorithmName {
     Crc32,
     Crc32c,
+    Bech32,
+    Bech32m,
     Marvin32,
 }
 
 const ALGORITHMS: SinceTable<AlgorithmName> = &[
     ("crc32", AlgorithmName::Crc32, 1),
     ("crc32c", AlgorithmName::Crc32c, 1),
+    ("bech32", AlgorithmName::Bech32, 1),
+    ("bech32m", AlgorithmName::Bech32m, 1),
     ("marvin32", AlgorithmName::Marvin32, 1),
 ];
 
@@ -32,8 +44,28 @@ const ALGORITHMS: SinceTable<AlgorithmName> = &[
 pub(super) enum Algorithm {
     Crc32,
     Crc32c,
+    Bech32(Bech32Variant),
     Marvin32 { seed: u64 },
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Bech32Variant {
+    Bech32,
+    Bech32m,
+}
+
+impl Bech32Variant {
+    fn constant(self) -> u32 {
+        match self {
+            Bech32Variant::Bech32 => 1,
+            Bech32Variant::Bech32m => 0x2bc8_30a3,
+        }
+    }
+}
+
+/// The input isn't a bech32 string; the only way an algorithm can fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct InvalidInput;
 
 /// Reads `alg` and, for `marvin32`, `seed`.
 pub(super) fn compile_algorithm(
@@ -55,6 +87,8 @@ pub(super) fn compile_algorithm(
         ),
         (AlgorithmName::Crc32, None) => Ok(Algorithm::Crc32),
         (AlgorithmName::Crc32c, None) => Ok(Algorithm::Crc32c),
+        (AlgorithmName::Bech32, None) => Ok(Algorithm::Bech32(Bech32Variant::Bech32)),
+        (AlgorithmName::Bech32m, None) => Ok(Algorithm::Bech32(Bech32Variant::Bech32m)),
     }
 }
 
@@ -104,16 +138,18 @@ fn parse_seed(seed: &str) -> CompileResult<u64> {
 impl Algorithm {
     pub(super) fn bits(self) -> u8 {
         match self {
+            Algorithm::Bech32(_) => 30,
             Algorithm::Crc32 | Algorithm::Crc32c | Algorithm::Marvin32 { .. } => 32,
         }
     }
 
-    pub(super) fn compute(self, bytes: &[u8]) -> u64 {
-        match self {
+    pub(super) fn compute(self, bytes: &[u8]) -> Result<u64, InvalidInput> {
+        Ok(match self {
             Algorithm::Crc32 => u64::from(crc32fast::hash(bytes)),
             Algorithm::Crc32c => u64::from(crc32c(bytes)),
+            Algorithm::Bech32(variant) => u64::from(bech32_checksum(bytes, variant)?),
             Algorithm::Marvin32 { seed } => u64::from(marvin32(bytes, seed)),
-        }
+        })
     }
 }
 
@@ -152,6 +188,62 @@ fn crc32c(bytes: &[u8]) -> u32 {
     })
 }
 
+pub(super) const BECH32_ALPHABET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+
+/// The bech32 alphabet value of a character, in either case.
+pub(super) fn bech32_digit(byte: u8) -> Option<u8> {
+    let lower = byte.to_ascii_lowercase();
+    BECH32_ALPHABET
+        .iter()
+        .position(|&candidate| candidate == lower)
+        .and_then(|position| u8::try_from(position).ok())
+}
+
+fn bech32_polymod_step(checksum: u32, value: u8) -> u32 {
+    const GENERATORS: [u32; 5] = [
+        0x3b6a_57b2,
+        0x2650_8e6d,
+        0x1ea1_19fa,
+        0x3d42_33dd,
+        0x2a14_62b3,
+    ];
+    let top = checksum >> 25;
+    let shifted = ((checksum & 0x01ff_ffff) << 5) ^ u32::from(value);
+    GENERATORS
+        .iter()
+        .enumerate()
+        .filter(|(bit, _)| (top >> bit) & 1 == 1)
+        .fold(shifted, |checksum, (_, generator)| checksum ^ generator)
+}
+
+/// The BCH checksum is defined over lowercase characters, which is why mixed case is invalid: a
+/// bech32 string is either all lowercase or all uppercase.
+fn bech32_checksum(text: &[u8], variant: Bech32Variant) -> Result<u32, InvalidInput> {
+    if text.iter().any(u8::is_ascii_lowercase) && text.iter().any(u8::is_ascii_uppercase) {
+        return Err(InvalidInput);
+    }
+    let separator = text
+        .iter()
+        .rposition(|&byte| byte == b'1')
+        .ok_or(InvalidInput)?;
+    let (human_readable, data) = text.split_at_checked(separator).ok_or(InvalidInput)?;
+    let data = data.get(1..).ok_or(InvalidInput)?;
+    if human_readable.is_empty() || !human_readable.iter().all(|byte| (33..=126).contains(byte)) {
+        return Err(InvalidInput);
+    }
+    let lowered = || human_readable.iter().map(u8::to_ascii_lowercase);
+    let mut checksum = lowered()
+        .map(|byte| byte >> 5)
+        .chain(std::iter::once(0))
+        .chain(lowered().map(|byte| byte & 31))
+        .fold(1, bech32_polymod_step);
+    for &byte in data {
+        checksum = bech32_polymod_step(checksum, bech32_digit(byte).ok_or(InvalidInput)?);
+    }
+    let checksum = (0..6).fold(checksum, |checksum, _| bech32_polymod_step(checksum, 0));
+    Ok(checksum ^ variant.constant())
+}
+
 /// Ported from Microsoft's reference (`Marvin.NetFramework.cs` in microsoft/security-utilities,
 /// MIT): the 64-bit state folded to 32 bits.
 fn marvin32(bytes: &[u8], seed: u64) -> u32 {
@@ -187,6 +279,58 @@ fn marvin64(bytes: &[u8], seed: u64) -> u64 {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    fn checksum_text_value(text: &str) -> u64 {
+        text.bytes()
+            .map(|byte| u64::from(bech32_digit(byte).unwrap_or(0)))
+            .fold(0, |value, digit| value * 32 + digit)
+    }
+
+    /// A bech32 string's last 6 characters encode the checksum of everything before them.
+    fn assert_valid_bech32(string: &str, variant: Bech32Variant) {
+        let (payload, embedded) = string.split_at(string.len() - 6);
+        assert_eq!(
+            bech32_checksum(payload.as_bytes(), variant).map(u64::from),
+            Ok(checksum_text_value(embedded)),
+            "{string}"
+        );
+    }
+
+    #[test]
+    fn bech32_matches_the_bip173_vectors() {
+        for string in [
+            "A12UEL5L",
+            "a12uel5l",
+            "abcdef1qpzry9x8gf2tvdw0s3jn54khce6mua7lmqqqxw",
+            "split1checkupstagehandshakeupstreamerranterredcaperred2y9e3w",
+            "?1ezyfcl",
+        ] {
+            assert_valid_bech32(string, Bech32Variant::Bech32);
+        }
+    }
+
+    #[test]
+    fn bech32m_matches_the_bip350_vectors() {
+        for string in [
+            "A1LQFN3A",
+            "a1lqfn3a",
+            "abcdef1l7aum6echk45nj3s0wdvt2fg8x9yrzpqzd3ryx",
+            "?1v759aa",
+        ] {
+            assert_valid_bech32(string, Bech32Variant::Bech32m);
+        }
+    }
+
+    #[test]
+    fn bech32_rejects_strings_that_are_not_bech32() {
+        for invalid in ["A12u", "qpzry", "1qpzry", "abc1qpzb", "ab c1qpz"] {
+            assert_eq!(
+                bech32_checksum(invalid.as_bytes(), Bech32Variant::Bech32),
+                Err(InvalidInput),
+                "{invalid}"
+            );
+        }
+    }
 
     #[test]
     fn marvin32_matches_microsofts_vectors() {
