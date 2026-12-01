@@ -306,3 +306,72 @@ fn dotted_json_segment_token() {
         ],
     );
 }
+
+/// A whole token checked against a few corruptions, made with `corrupt`: a changed checksum
+/// character, a changed payload character, and an unstructured value.
+fn assert_fixed_token(
+    chain: &JsonValue,
+    token: &str,
+    corrupt: impl Fn(&str, usize) -> String,
+    corrupt_at: usize,
+    unstructured: &str,
+) {
+    let chain = compiled(chain);
+    assert_eq!(chain.evaluate(token), ChainOutcome::Valid, "{token}");
+    for index in [token.len() - 1, corrupt_at] {
+        let corrupted = corrupt(token, index);
+        assert_eq!(
+            chain.evaluate(&corrupted),
+            ChainOutcome::Invalid,
+            "{corrupted}"
+        );
+    }
+    assert_eq!(
+        chain.evaluate(unstructured),
+        ChainOutcome::Invalid,
+        "{unstructured}"
+    );
+}
+
+/// Marvin32 vectors generated with a Python port of Microsoft's reference (checked against its
+/// published vectors) and the fake seed `SdsTest0`. This one is the base64 of 29 random bytes
+/// followed by the little-endian Marvin32 of those bytes.
+const FAKE_MARVIN_TRAILER_KEY: &str = "Rx2qspkuVp8AaTJ4r8GHJQ0lZsqnZ18hbmawL4ROaVGD";
+
+#[test]
+fn marvin32_trailer_in_decoded_bytes() {
+    let chain = json!({"version": 1, "steps": [
+        step("Decode", json!({"param": "$GLOBAL_MATCH", "scheme": "base64"}), json!("decoded")),
+        step("Extract", json!({"param": "$decoded", "slice": "[:-4]"}), json!("payload")),
+        step("Extract", json!({"param": "$decoded", "slice": "[-4:]"}), json!("embedded")),
+        step("Checksum", json!({"param": "$payload", "alg": "marvin32", "seed": "SdsTest0"}),
+            json!("computed")),
+        step("Encode", json!({"param": "$computed", "scheme": "hex", "endian": "little"}),
+            json!("computed_hex")),
+        step("Encode", json!({"param": "$embedded", "scheme": "hex"}), json!("embedded_hex")),
+        check("Compare", json!({"a": "$computed_hex", "b": "$embedded_hex", "operator": "="})),
+    ]});
+    assert_fixed_token(&chain, FAKE_MARVIN_TRAILER_KEY, flip, 5, "not*base64");
+}
+
+/// The base64 of 60 random bytes, then the base64 of the first 3 bytes of their little-endian
+/// Marvin32 (seed `SdsTest0`).
+const FAKE_MARVIN_SEGMENT_KEY: &str =
+    "n4xCIozlpUCRFbsb7WfUXUw01XYnAiDN9EuGbOyrZCGTZl0beUS7fLkK3YsNjnv73efd6f+79s8p+p3ZIHu5";
+
+#[test]
+fn marvin32_of_a_leading_segment() {
+    let chain = json!({"version": 1, "steps": [
+        step("Extract", json!({"param": "$GLOBAL_MATCH", "slice": "[:80]"}), json!("encoded")),
+        step("Extract", json!({"param": "$GLOBAL_MATCH", "slice": "[80:]"}), json!("embedded")),
+        step("Decode", json!({"param": "$encoded", "scheme": "base64"}), json!("payload")),
+        step("Checksum", json!({"param": "$payload", "alg": "marvin32", "seed": "SdsTest0"}),
+            json!("computed")),
+        step("Encode", json!({"param": "$computed", "scheme": "base64_nopad", "endian": "little"}),
+            json!("computed_base64")),
+        step("Extract", json!({"param": "$computed_base64", "slice": "[:4]"}),
+            json!("computed_prefix")),
+        check("Compare", json!({"a": "$computed_prefix", "b": "$embedded", "operator": "="})),
+    ]});
+    assert_fixed_token(&chain, FAKE_MARVIN_SEGMENT_KEY, flip, 10, "short");
+}

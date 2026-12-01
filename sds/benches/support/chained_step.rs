@@ -94,6 +94,8 @@ pub fn every_op_chain() -> JsonValue {
          "captures": {"letter": "letter"}},
         {"op": "Format", "input": {"template": "{prefix}{letter}{payload}"}, "output": "joined"},
         {"op": "Checksum", "input": {"param": "$payload", "alg": "crc32"}, "output": "crc"},
+        {"op": "Checksum", "input": {"param": "$payload", "alg": "marvin32", "seed": "SdsTest0"},
+         "output": "marvin"},
         {"op": "Encode", "input": {"param": "$crc", "scheme": "hex"}, "output": "crc_text"},
         {"op": "Compare", "input": {"a": "$crc_text", "b": "$crc_hex", "operator": "=i"}},
         {"op": "Decode", "input": {"param": "$crc_hex", "scheme": "hex", "as": "int"},

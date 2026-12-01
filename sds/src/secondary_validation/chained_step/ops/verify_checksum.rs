@@ -1,18 +1,18 @@
 //! `VerifyChecksum`: checks that `embedded` encodes the checksum of `payload`.
 //!
-//! Inputs: `payload` (bytes), `embedded` (bytes), `alg` (as in `Checksum`: `crc32` or `crc32c`),
-//! `scheme` (`hex`, `base62`, `base58`, `base64`, `base64url`, `base64_nopad`,
-//! `base64url_nopad`), `endian` (`big`, the default, or `little`; hex and base64 schemes only,
-//! `invalid_value` on base62 and base58). It has no result, so declaring an `output` is
-//! `malformed`.
+//! Inputs: `payload` (bytes), `embedded` (bytes), `alg` and `seed` (as in `Checksum`, see
+//! [`super::algorithm`]), `scheme` (`hex`, `base62`, `base58`, `base64`, `base64url`,
+//! `base64_nopad`, `base64url_nopad`), `endian` (`big`, the default, or `little`; hex and base64
+//! schemes only, `invalid_value` on numeric schemes). It has no result, so declaring an `output`
+//! is `malformed`.
 //!
 //! `embedded` is decoded and compared with the checksum by value, instead of re-encoding the
 //! checksum and comparing text. That is why there is no `case`, `width` or comparison operator:
-//! - hex and base64: `embedded` must decode to exactly `bits / 8` bytes (4 for crc32), read in
-//!   `endian` order. Hex accepts either case.
-//! - base62 and base58: the numeric value is compared, so leading zero digits are not required.
-//!   The rule's regex pins the checksum length, which is what keeps a short encoding from
-//!   matching.
+//! - hex and base64: `embedded` must decode to exactly `bits / 8` bytes, rounded up (4 for every
+//!   current algorithm), read in `endian` order. Hex accepts either case.
+//! - numeric schemes (base62, base58, custom `numeric`): the numeric value is compared, so leading zero
+//!   digits are not required. The rule's regex pins the checksum length, which is what keeps a
+//!   short encoding from matching.
 //!
 //! Runtime failures (see [`Failure::class`]):
 //! - `embedded` does not decode under `scheme`: **negative**;
@@ -20,9 +20,10 @@
 //! - the decoded value differs from the checksum: **negative**.
 
 use super::Operand;
-use super::checksum::{ALGORITHMS, Algorithm};
+use super::algorithm::{Algorithm, compile_algorithms};
 use super::codec::{
-    ENDIANS, Endian, MAX_BASE64_INT_CHARS, SCHEMES, Scheme, bytes_to_int, decode_base64, decode_hex,
+    ENDIANS, Endian, MAX_BASE64_INT_CHARS, Scheme, bytes_to_int, compile_scheme, decode_base64,
+    decode_hex,
 };
 use crate::secondary_validation::chained_step::FailureClass;
 use crate::secondary_validation::chained_step::compile::{
@@ -30,12 +31,15 @@ use crate::secondary_validation::chained_step::compile::{
 };
 use crate::secondary_validation::chained_step::since::SinceTable;
 use crate::secondary_validation::chained_step::value::{Frame, FrameFailure};
+use smallvec::SmallVec;
 
 pub(crate) const INPUT_KEYS: SinceTable<()> = &[
     ("payload", (), 1),
     ("embedded", (), 1),
     ("alg", (), 1),
+    ("seed", (), 1),
     ("scheme", (), 1),
+    ("alphabet", (), 1),
     ("endian", (), 1),
 ];
 
@@ -77,7 +81,8 @@ impl From<super::codec::DecodeFailure> for Failure {
 pub(crate) struct VerifyChecksum {
     payload: Operand,
     embedded: Operand,
-    algorithm: Algorithm,
+    /// More than one only for `marvin32` with several seeds; all have the same width.
+    algorithms: SmallVec<[Algorithm; 1]>,
     scheme: Scheme,
     endian: Endian,
 }
@@ -90,15 +95,15 @@ impl VerifyChecksum {
     ) -> CompileResult<Self> {
         let payload = inputs.required_bytes_operand("payload", builder)?;
         let embedded = inputs.required_bytes_operand("embedded", builder)?;
-        let algorithm = inputs.required_choice("alg", ALGORITHMS, builder)?;
-        let scheme = inputs.required_choice("scheme", SCHEMES, builder)?;
+        let algorithms = compile_algorithms(inputs, builder)?;
+        let scheme = compile_scheme(inputs, builder)?;
         let endian = inputs.choice("endian", ENDIANS, builder)?;
-        if let (Some(_), Scheme::Numeric(base)) = (endian, scheme) {
+        if let (Some(_), Scheme::Numeric(alphabet)) = (endian, &scheme) {
             return fail(
                 FallbackReason::InvalidValue,
                 format!(
                     "`endian` does not apply to `{}`, which encodes the numeric value",
-                    base.name()
+                    alphabet.name()
                 ),
             );
         }
@@ -106,22 +111,31 @@ impl VerifyChecksum {
         Ok(Self {
             payload,
             embedded,
-            algorithm,
+            algorithms,
             scheme,
             endian: endian.unwrap_or(Endian::Big),
         })
     }
 
     pub fn run(&self, frame: &mut Frame<'_>) -> Result<(), Failure> {
-        let checksum = self
-            .algorithm
-            .compute(frame.bytes(self.payload.load_span(frame)?)?);
         let embedded = frame.bytes(self.embedded.load_span(frame)?)?;
-        let byte_len = usize::from(self.algorithm.bits() / 8);
+        let bits = self
+            .algorithms
+            .first()
+            .map_or(32, |algorithm| algorithm.bits());
+        let byte_len = usize::from(bits.div_ceil(8));
         let mut buffer = [0u8; 9];
-        let embedded_value = match self.scheme {
-            Scheme::Numeric(base) => {
-                u128::from(base.decode(embedded).map_err(|_| Failure::Undecodable)?)
+        let embedded_value = match &self.scheme {
+            Scheme::Numeric(alphabet) => u128::from(
+                alphabet
+                    .decode(embedded)
+                    .map_err(|_| Failure::Undecodable)?,
+            ),
+            Scheme::Raw => {
+                if embedded.len() != byte_len {
+                    return Err(Failure::WrongLength);
+                }
+                u128::from(bytes_to_int(embedded, self.endian))
             }
             Scheme::Hex => {
                 if embedded.len() != byte_len * 2 {
@@ -130,7 +144,7 @@ impl VerifyChecksum {
                 let written = decode_hex(embedded, &mut buffer)?;
                 u128::from(bytes_to_int(decoded(&buffer, written)?, self.endian))
             }
-            Scheme::Base64(variant) => {
+            &Scheme::Base64(variant) => {
                 // Bounds the decode to the stack buffer; anything longer has too many bytes.
                 if embedded.len() > MAX_BASE64_INT_CHARS {
                     return Err(Failure::WrongLength);
@@ -142,11 +156,13 @@ impl VerifyChecksum {
                 u128::from(bytes_to_int(decoded(&buffer, written)?, self.endian))
             }
         };
-        if embedded_value == u128::from(checksum) {
-            Ok(())
-        } else {
-            Err(Failure::Mismatch)
+        let payload = frame.bytes(self.payload.load_span(frame)?)?;
+        for algorithm in &self.algorithms {
+            if u128::from(algorithm.compute(payload)) == embedded_value {
+                return Ok(());
+            }
         }
+        Err(Failure::Mismatch)
     }
 }
 
@@ -270,5 +286,60 @@ mod test {
         ] {
             assert_fallback(&config, reason);
         }
+    }
+
+    /// Embeds the marvin32 of `foo` under `seed` as hex, then verifies it against `seeds`.
+    fn marvin_seed_chain(seed: &str, seeds: JsonValue) -> JsonValue {
+        chain(vec![
+            json!({"op": "Checksum", "input": {"param": "foo", "alg": "marvin32", "seed": seed},
+                   "output": "embedded_value"}),
+            json!({"op": "Encode", "input": {"param": "$embedded_value", "scheme": "hex"},
+                   "output": "embedded"}),
+            json!({"op": "VerifyChecksum", "input": {"payload": "foo", "embedded": "$embedded",
+                   "alg": "marvin32", "seed": seeds, "scheme": "hex"}}),
+        ])
+    }
+
+    #[test]
+    fn seed_list_matches_under_any_seed() {
+        evaluates_to(
+            &marvin_seed_chain("SdsTest1", json!(["SdsTest0", "SdsTest1"])),
+            "x",
+            ChainOutcome::Valid,
+        );
+        evaluates_to(
+            &marvin_seed_chain("SdsTest1", json!(["SdsTest0"])),
+            "x",
+            ChainOutcome::Invalid,
+        );
+    }
+
+    #[test]
+    fn seed_list_limits_fall_back() {
+        let nine: Vec<String> = (0..9).map(|index| format!("SdsTest{index}")).collect();
+        for (seeds, reason) in [
+            (json!([]), FallbackReason::InvalidValue),
+            (json!(nine), FallbackReason::LimitExceeded),
+            (json!([1]), FallbackReason::InvalidValue),
+        ] {
+            assert_fallback(&marvin_seed_chain("SdsTest0", seeds), reason);
+        }
+    }
+
+    #[test]
+    fn raw_scheme_compares_the_embedded_bytes() {
+        let raw_chain = |endian: &str| {
+            chain(vec![
+                json!({"op": "Checksum", "input": {"param": "$GLOBAL_MATCH", "alg": "crc32"},
+                       "output": "crc"}),
+                json!({"op": "Encode", "input": {"param": "$crc", "scheme": "raw",
+                       "endian": "little"}, "output": "embedded"}),
+                json!({"op": "VerifyChecksum", "input": {"payload": "$GLOBAL_MATCH",
+                       "embedded": "$embedded", "alg": "crc32", "scheme": "raw",
+                       "endian": endian}}),
+            ])
+        };
+        evaluates_to(&raw_chain("little"), "foo", ChainOutcome::Valid);
+        evaluates_to(&raw_chain("big"), "foo", ChainOutcome::Invalid);
     }
 }

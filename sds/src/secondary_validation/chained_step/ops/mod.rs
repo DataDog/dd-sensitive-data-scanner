@@ -2,6 +2,7 @@
 //! `Failure` enum whose `class()` is the single, auditable place where its runtime failures are
 //! classified as negative checks or errors.
 
+mod algorithm;
 mod charset;
 mod checksum;
 mod codec;

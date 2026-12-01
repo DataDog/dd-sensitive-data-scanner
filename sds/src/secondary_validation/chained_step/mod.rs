@@ -41,6 +41,11 @@
 //! - checks (Charset, Compare, VerifyChecksum): neither `output` nor `captures`; JSONParse can be
 //!   a pure check too.
 //!
+//! Any step can set `on_failure: pass` (or `fail`, the default): if the step is negative, the
+//! chain ends there and keeps (or drops) the match. That turns a check into a guard, e.g. "only
+//! verify the checksum of keys that carry a signature". Errors are not negative results, so
+//! `on_failure` never hides them; they still resolve to `default_response`.
+//!
 //! # Versioning
 //!
 //! Every feature a chain can reference (op, input key, enum value) records the version that
@@ -95,9 +100,24 @@ impl From<FailureClass> for ChainOutcome {
     }
 }
 
+/// What a step's negative result means, when the rule overrides it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StepOnFailure {
+    /// End the chain and keep the match, e.g. to skip a checksum on legacy keys that have none.
+    Pass,
+    /// End the chain and drop the match, which is already what a negative result does.
+    Fail,
+}
+
+#[derive(Debug)]
+pub(crate) struct CompiledStep {
+    op: CompiledOp,
+    on_failure: Option<StepOnFailure>,
+}
+
 #[derive(Debug)]
 pub struct CompiledChain {
-    steps: Vec<CompiledOp>,
+    steps: Vec<CompiledStep>,
     slot_count: usize,
     /// Every literal referenced by the chain, concatenated, so literal operands are plain spans.
     literals: Vec<u8>,
@@ -130,8 +150,11 @@ impl CompiledChain {
             Value::Bytes(global_match),
         );
         for step in &self.steps {
-            if let Err(class) = step.run(&mut frame) {
-                return class.into();
+            if let Err(class) = step.op.run(&mut frame) {
+                return match (class, step.on_failure) {
+                    (FailureClass::Negative, Some(StepOnFailure::Pass)) => ChainOutcome::Valid,
+                    _ => class.into(),
+                };
             }
         }
         ChainOutcome::Valid

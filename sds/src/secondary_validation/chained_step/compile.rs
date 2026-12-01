@@ -5,7 +5,7 @@
 use super::ops::{self, Operand};
 use super::since::{self, FeatureRequirement, SinceTable};
 use super::value::{MAX_VALUE_LEN, SlotType, Source, Span, Value};
-use super::{CHAINED_STEP_VALIDATOR_VERSION, CompiledChain};
+use super::{CHAINED_STEP_VALIDATOR_VERSION, CompiledChain, CompiledStep, StepOnFailure};
 use serde_json::{Map, Value as JsonValue};
 use smallvec::SmallVec;
 use std::collections::HashMap;
@@ -277,7 +277,7 @@ fn check_version(config: &Map<String, JsonValue>) -> Result<u32, ChainCompileErr
 fn compile_steps(
     config: &Map<String, JsonValue>,
     builder: &mut ChainBuilder,
-) -> CompileResult<Vec<ops::CompiledOp>> {
+) -> CompileResult<Vec<CompiledStep>> {
     check_keys(config, since::CONFIG_KEYS, "config", builder)?;
     let steps = match config.get("steps") {
         None => return fail(FallbackReason::Malformed, "`steps` is required"),
@@ -308,7 +308,12 @@ fn compile_steps(
     Ok(compiled)
 }
 
-fn compile_step(step: &JsonValue, builder: &mut ChainBuilder) -> CompileResult<ops::CompiledOp> {
+const STEP_ON_FAILURE: SinceTable<StepOnFailure> = &[
+    ("pass", StepOnFailure::Pass, 1),
+    ("fail", StepOnFailure::Fail, 1),
+];
+
+fn compile_step(step: &JsonValue, builder: &mut ChainBuilder) -> CompileResult<CompiledStep> {
     let JsonValue::Object(step) = step else {
         return fail(
             FallbackReason::InvalidValue,
@@ -359,8 +364,28 @@ fn compile_step(step: &JsonValue, builder: &mut ChainBuilder) -> CompileResult<o
         None => None,
     };
     let inputs = StepInputs::new(inputs, ops::input_keys(kind), op, builder)?;
+    let on_failure = match step.get("on_failure") {
+        None => None,
+        Some(JsonValue::String(name)) => {
+            let Some((on_failure, value_since)) = since::lookup(STEP_ON_FAILURE, name) else {
+                return fail(
+                    FallbackReason::InvalidValue,
+                    format!("`on_failure` must be `pass` or `fail`, got `{name}`"),
+                );
+            };
+            builder.require(value_since, || format!("step `on_failure: {name}`"));
+            Some(on_failure)
+        }
+        Some(other) => {
+            return fail(
+                FallbackReason::InvalidValue,
+                format!("`on_failure` must be a string, got {}", json_kind(other)),
+            );
+        }
+    };
     let outputs = StepOutputs::new(step.get("output"), step.get("captures"));
-    ops::compile_op(kind, &inputs, outputs, builder)
+    let op = ops::compile_op(kind, &inputs, outputs, builder)?;
+    Ok(CompiledStep { op, on_failure })
 }
 
 fn check_keys(
@@ -716,6 +741,39 @@ impl<'a> StepInputs<'a> {
     ) -> CompileResult<T> {
         self.choice(key, table, builder)?
             .map_or_else(|| missing(key), Ok)
+    }
+
+    /// A configuration input given as one literal or a list of them, e.g. VerifyChecksum's `seed`.
+    pub fn literal_list(&self, key: &str) -> CompileResult<Option<SmallVec<[&'a str; 4]>>> {
+        let values: SmallVec<[&'a JsonValue; 4]> = match self.raw(key) {
+            None => return Ok(None),
+            Some(JsonValue::Array(values)) => values.iter().collect(),
+            Some(value) => SmallVec::from_elem(value, 1),
+        };
+        let mut literals = SmallVec::new();
+        for value in values {
+            let JsonValue::String(raw) = value else {
+                return fail(
+                    FallbackReason::InvalidValue,
+                    format!(
+                        "input `{key}` must be a string or a list of strings, got {}",
+                        json_kind(value)
+                    ),
+                );
+            };
+            match parse_reference(raw) {
+                Reference::Literal(literal) => literals.push(literal),
+                Reference::Variable(_) => {
+                    return fail(
+                        FallbackReason::InvalidValue,
+                        format!(
+                            "input `{key}` does not accept variable references (use `$$` for a literal `$`)"
+                        ),
+                    );
+                }
+            }
+        }
+        Ok(Some(literals))
     }
 
     /// A configuration input given as a JSON object, e.g. JSONParse's `require`.

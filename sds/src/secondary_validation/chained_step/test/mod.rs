@@ -512,3 +512,52 @@ fn chains_evaluate_concurrently() {
         assert!(matches!(handle.join(), Ok(true)));
     }
 }
+
+/// A guard: only values equal to `sig` reach the digit check.
+fn guarded_chain(on_failure: JsonValue) -> JsonValue {
+    chain(vec![
+        with_field(
+            check(
+                "Compare",
+                json!({"a": "$GLOBAL_MATCH", "b": "sig", "operator": "="}),
+            ),
+            "on_failure",
+            on_failure,
+        ),
+        check(
+            "Charset",
+            json!({"param": "$GLOBAL_MATCH", "allowed": "0-9"}),
+        ),
+    ])
+}
+
+#[test]
+fn step_on_failure_pass_ends_the_chain_keeping_the_match() {
+    evaluates_to(&guarded_chain(json!("pass")), "other", ChainOutcome::Valid);
+    evaluates_to(&guarded_chain(json!("pass")), "sig", ChainOutcome::Invalid);
+    evaluates_to(
+        &guarded_chain(json!("fail")),
+        "other",
+        ChainOutcome::Invalid,
+    );
+}
+
+#[test]
+fn step_on_failure_does_not_hide_errors() {
+    let config = chain(vec![with_field(
+        step(
+            "Format",
+            json!({"template": "{GLOBAL_MATCH}".repeat(16)}),
+            json!("big"),
+        ),
+        "on_failure",
+        json!("pass"),
+    )]);
+    evaluates_to(&config, &"x".repeat(300), ChainOutcome::Error);
+}
+
+#[test]
+fn step_on_failure_must_be_pass_or_fail() {
+    assert_fallback(&guarded_chain(json!("skip")), FallbackReason::InvalidValue);
+    assert_fallback(&guarded_chain(json!(true)), FallbackReason::InvalidValue);
+}

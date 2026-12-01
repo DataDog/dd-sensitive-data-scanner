@@ -17,6 +17,7 @@ pub(crate) const STEP_KEYS: SinceTable<()> = &[
     ("input", (), 1),
     ("output", (), 1),
     ("captures", (), 1),
+    ("on_failure", (), 1),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

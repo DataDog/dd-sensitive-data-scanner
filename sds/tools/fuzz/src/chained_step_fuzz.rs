@@ -134,17 +134,53 @@ const SCHEMES: &[&str] = &[
     "hex",
     "base62",
     "base58",
+    "numeric",
+    "raw",
     "base64",
     "base64url",
     "base64_nopad",
     "base64url_nopad",
 ];
+/// `marvin32` needs a `seed` and the others reject one; sloppy steps get them mismatched.
+fn insert_algorithm(choices: &mut Choices, input: &mut Map<String, JsonValue>, sloppy: bool) {
+    let algorithm = choices.pick(&["crc32", "crc32c", "marvin32"]);
+    input.insert("alg".into(), json!(algorithm));
+    if (algorithm == "marvin32") != (sloppy && choices.one_in(2)) {
+        let seed = match choices.one_in(4) {
+            true => json!(["SdsTest0", choices.pick(&["Default0", "Manage00", "short"])]),
+            false => json!(choices.pick(&["Default0", "SdsTest0", "short"])),
+        };
+        input.insert("seed".into(), seed);
+    }
+}
+
+const ALPHABETS: &[&str] = &[
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890.-_~",
+    "0123456789abcdef",
+    "abc",
+];
+
+/// `numeric` needs an `alphabet` and the others reject one; sloppy steps get them mismatched.
+fn insert_scheme(
+    choices: &mut Choices,
+    input: &mut Map<String, JsonValue>,
+    scheme: &str,
+    sloppy: bool,
+) {
+    input.insert("scheme".into(), json!(scheme));
+    if (scheme == "numeric") != (sloppy && choices.one_in(2)) {
+        input.insert("alphabet".into(), json!(choices.pick(ALPHABETS)));
+    }
+}
+
 fn is_numeric(scheme: &str) -> bool {
-    matches!(scheme, "base62" | "base58")
+    matches!(scheme, "base62" | "base58" | "numeric")
 }
 
 const BYTE_SCHEMES: &[&str] = &[
     "hex",
+    "base62",
+    "base58",
     "base64",
     "base64url",
     "base64_nopad",
@@ -303,16 +339,16 @@ fn random_step(choices: &mut Choices, scope: &mut Scope) -> JsonValue {
         }
         5 => {
             input.insert("param".into(), data_input(choices, scope, false));
-            input.insert("alg".into(), json!(choices.pick(&["crc32", "crc32c"])));
+            insert_algorithm(choices, &mut input, sloppy);
             step.insert("output".into(), json!(scope.define(true)));
             "Checksum"
         }
         6 => {
             input.insert("payload".into(), data_input(choices, scope, false));
             input.insert("embedded".into(), data_input(choices, scope, false));
-            input.insert("alg".into(), json!(choices.pick(&["crc32", "crc32c"])));
+            insert_algorithm(choices, &mut input, sloppy);
             let scheme = choices.pick(SCHEMES);
-            input.insert("scheme".into(), json!(scheme));
+            insert_scheme(choices, &mut input, scheme, sloppy);
             if (sloppy || !is_numeric(scheme)) && choices.one_in(2) {
                 input.insert("endian".into(), json!(choices.pick(&["big", "little"])));
             }
@@ -321,12 +357,12 @@ fn random_step(choices: &mut Choices, scope: &mut Scope) -> JsonValue {
         7 => {
             let int = !scope.ints.is_empty() && choices.one_in(2);
             input.insert("param".into(), data_input(choices, scope, int));
-            // base62 has no byte form.
+            // `raw` has no byte form.
             let scheme = match int || sloppy {
                 true => choices.pick(SCHEMES),
                 false => choices.pick(BYTE_SCHEMES),
             };
-            input.insert("scheme".into(), json!(scheme));
+            insert_scheme(choices, &mut input, scheme, sloppy);
             if (sloppy || scheme == "hex") && choices.one_in(2) {
                 input.insert("case".into(), json!(choices.pick(&["lower", "upper"])));
             }
@@ -342,8 +378,8 @@ fn random_step(choices: &mut Choices, scope: &mut Scope) -> JsonValue {
         8 => {
             input.insert("param".into(), data_input(choices, scope, false));
             let scheme = choices.pick(SCHEMES);
-            input.insert("scheme".into(), json!(scheme));
-            let as_int = is_numeric(scheme) || choices.one_in(2);
+            insert_scheme(choices, &mut input, scheme, sloppy);
+            let as_int = is_numeric(scheme) || scheme == "raw" || choices.one_in(2);
             if as_int || choices.one_in(2) {
                 input.insert("as".into(), json!(if as_int { "int" } else { "bytes" }));
             }
@@ -396,6 +432,12 @@ fn random_step(choices: &mut Choices, scope: &mut Scope) -> JsonValue {
     };
     step.insert("op".into(), json!(op));
     step.insert("input".into(), JsonValue::Object(input));
+    if choices.one_in(8) {
+        let on_failure = choices.pick(&["pass", "fail", "skip"]);
+        if on_failure != "skip" || sloppy {
+            step.insert("on_failure".into(), json!(on_failure));
+        }
+    }
     if sloppy && choices.one_in(2) {
         corrupt_step(choices, &mut step);
     }
