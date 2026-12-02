@@ -609,8 +609,8 @@ impl Decode {
                 Value::Int(u64::try_from(decoded).map_err(|_| DecodeFailure::Overflow)?)
             }
             DecodeForm::Base64Bytes { variant } => {
-                let estimate = base64::decoded_len_estimate(source.len());
-                let span = frame.write_scratch(Some(source), estimate, |text, out| {
+                let decoded_len = base64_decoded_len(frame.bytes(source)?)?;
+                let span = frame.write_scratch(Some(source), decoded_len, |text, out| {
                     decode_base64(variant, text, out)
                 })?;
                 Value::Bytes(span)
@@ -667,6 +667,25 @@ pub(super) fn decode_hex(text: &[u8], out: &mut [u8]) -> Result<usize, DecodeFai
     Ok(decoded_len)
 }
 
+fn base64_decoded_len(text: &[u8]) -> Result<usize, DecodeFailure> {
+    let remainder = text.len() % 4;
+    if remainder == 1 {
+        return Err(DecodeFailure::InvalidBase64);
+    }
+    let padding = if remainder == 0 {
+        text.iter()
+            .rev()
+            .take(2)
+            .take_while(|&&byte| byte == b'=')
+            .count()
+    } else {
+        0
+    };
+    // The decoder's rounded-up estimate would reject valid outputs that exactly fill a budget.
+    // Padding, alphabet and trailing bits are still validated by the decoder.
+    Ok(text.len() / 4 * 3 + remainder * 3 / 4 - padding)
+}
+
 pub(super) fn decode_base64(
     variant: Base64Variant,
     text: &[u8],
@@ -698,7 +717,15 @@ mod test {
     use crate::secondary_validation::chained_step::test::{
         assert_fallback, chain, check, evaluates_to, step,
     };
+    use crate::secondary_validation::chained_step::value::{MAX_SCRATCH_PER_CALL, MAX_VALUE_LEN};
     use serde_json::{Value as JsonValue, json};
+
+    const BASE64_SCHEMES: [(&str, &GeneralPurpose); 4] = [
+        ("base64", &STANDARD),
+        ("base64url", &URL_SAFE),
+        ("base64_nopad", &STANDARD_NO_PAD),
+        ("base64url_nopad", &URL_SAFE_NO_PAD),
+    ];
 
     /// `GLOBAL_MATCH` is `<text>|<expected>`; the chain encodes `<text>` and compares.
     fn encode_bytes_chain(encode_inputs: JsonValue) -> JsonValue {
@@ -1076,6 +1103,93 @@ mod test {
                 &format!("{encoded}|ab"),
                 outcome,
             );
+        }
+    }
+
+    #[test]
+    fn decode_base64_accepts_values_up_to_budget() {
+        for (scheme, engine) in BASE64_SCHEMES {
+            let config = decode_chain(json!({"scheme": scheme}));
+            for len in [
+                0,
+                1,
+                2,
+                3,
+                MAX_VALUE_LEN - 2,
+                MAX_VALUE_LEN - 1,
+                MAX_VALUE_LEN,
+            ] {
+                let decoded = "a".repeat(len);
+                let input = format!("{}|{decoded}", engine.encode(&decoded));
+                evaluates_to(&config, &input, ChainOutcome::Valid);
+            }
+        }
+    }
+
+    #[test]
+    fn decode_base64_over_value_budget_is_error() {
+        for (scheme, engine) in BASE64_SCHEMES {
+            let config = decode_chain(json!({"scheme": scheme}));
+            for len in [MAX_VALUE_LEN + 1, MAX_VALUE_LEN + 2] {
+                let input = format!("{}|x", engine.encode("a".repeat(len)));
+                evaluates_to(&config, &input, ChainOutcome::Error);
+            }
+        }
+    }
+
+    fn repeated_base64_decode(scheme: &str, count: usize) -> JsonValue {
+        chain(vec![
+            check(
+                "Decode",
+                json!({"param": "$GLOBAL_MATCH", "scheme": scheme})
+            );
+            count
+        ])
+    }
+
+    #[test]
+    fn decode_base64_fills_scratch_budget_exactly() {
+        for (scheme, engine) in BASE64_SCHEMES {
+            let config = repeated_base64_decode(scheme, MAX_SCRATCH_PER_CALL / MAX_VALUE_LEN);
+            evaluates_to(
+                &config,
+                &engine.encode("a".repeat(MAX_VALUE_LEN)),
+                ChainOutcome::Valid,
+            );
+        }
+    }
+
+    #[test]
+    fn decode_base64_over_scratch_budget_is_error() {
+        for (scheme, engine) in BASE64_SCHEMES {
+            let config = repeated_base64_decode(scheme, MAX_SCRATCH_PER_CALL / MAX_VALUE_LEN + 1);
+            evaluates_to(
+                &config,
+                &engine.encode("a".repeat(MAX_VALUE_LEN)),
+                ChainOutcome::Error,
+            );
+        }
+    }
+
+    #[test]
+    fn decode_base64_at_budget_runs_following_check() {
+        for (scheme, engine) in BASE64_SCHEMES {
+            let config = decode_chain(json!({"scheme": scheme}));
+            let input = format!("{}|wrong", engine.encode("a".repeat(MAX_VALUE_LEN)));
+            evaluates_to(&config, &input, ChainOutcome::Invalid);
+        }
+    }
+
+    #[test]
+    fn decode_base64_malformed_text_is_negative() {
+        for (scheme, _) in BASE64_SCHEMES {
+            let config = decode_chain(json!({"scheme": scheme}));
+            for encoded in [
+                "A", "AA=", "A===", "AAAA=", "AAA==", "AAAA==", "AAAAA===", "====", "YWI=AAAA",
+                "!!==", "AB==", "AAB=",
+            ] {
+                evaluates_to(&config, &format!("{encoded}|x"), ChainOutcome::Invalid);
+            }
         }
     }
 
