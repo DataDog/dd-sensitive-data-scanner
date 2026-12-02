@@ -25,7 +25,8 @@ third-party-active-checkers = ["dep:reqwest", "dep:aws-sign-v4", "dep:rayon"]
 token-efficiency-checker = ["dep:tiktoken-rs"]
 sds-bindings-utils = ["dd-sds"]
 dd_sds_go = ["dd-sds", "sds-bindings-utils", "dep:serde_path_to_error"]
-sds-fuzz = ["dd-sds", "dep:afl", "dep:rand"]
+# `bench` re-exports `Validator`, which the fuzz targets use.
+sds-fuzz = ["dd-sds", "bench", "dep:afl", "dep:rand"]
 testing = []
 
 # Deprecated - Support hash from UTF-16 encoded bytes for backward compatibility. Users should use instead standalone hash match action

@@ -7,6 +7,7 @@ mod overlapping_matches;
 mod parallel_scan;
 mod prefilter;
 mod supporting_rule;
+mod unknown_validator;
 mod validators;
 mod vin_checksum;
 
