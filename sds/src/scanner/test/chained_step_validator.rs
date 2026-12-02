@@ -74,6 +74,40 @@ fn future_chain_version_disables_only_that_rule() {
 }
 
 #[test]
+fn chain_without_a_version_disables_only_that_rule() {
+    for default_response in ["pass", "fail"] {
+        for config in [
+            None,
+            Some(json!(null)),
+            Some(json!({})),
+            Some(json!([])),
+            Some(json!("config")),
+            Some(json!(1)),
+            Some(json!(true)),
+        ] {
+            let mut validator = json!({
+                "type": "ChainedStepValidator",
+                "default_response": default_response,
+            });
+            if let Some(config) = config {
+                validator["config"] = config;
+            }
+            let parsed: crate::ValidatorConfig = serde_json::from_value(validator.clone()).unwrap();
+            assert!(parsed.compile().is_none(), "validator {validator}");
+
+            let scanner = build_scanner(vec![
+                rule_with_validator("secret", validator),
+                plain_rule("foo"),
+            ]);
+            let (content, matches) = scan(&scanner, "secret foo");
+            assert_eq!(content, "secret [REDACTED]");
+            assert_eq!(matches.len(), 1);
+            assert_eq!(matches[0].rule_index, 1);
+        }
+    }
+}
+
+#[test]
 fn chain_without_default_response_disables_only_that_rule() {
     let validator =
         json!({"type": "ChainedStepValidator", "config": compare_global_match_to("secret")});

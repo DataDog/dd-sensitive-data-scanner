@@ -204,14 +204,9 @@ pub(crate) fn fail<T>(reason: FallbackReason, detail: impl Into<String>) -> Comp
 
 /// Compiles the validator `config` object (`default_response` is not part of it).
 pub fn compile_chain(config: &JsonValue) -> Result<CompiledChain, ChainCompileError> {
-    let JsonValue::Object(config) = config else {
-        return Err(ChainCompileError::Fallback {
-            reason: FallbackReason::Malformed,
-            step_index: None,
-            step_name: None,
-            detail: format!("config must be an object, got {}", json_kind(config)),
-        });
-    };
+    let config = config
+        .as_object()
+        .ok_or(ChainCompileError::MissingVersion)?;
     // The version gate runs before anything else so a future chain is refused even when the rest
     // of it would not parse on this runtime.
     let declared_version = check_version(config)?;

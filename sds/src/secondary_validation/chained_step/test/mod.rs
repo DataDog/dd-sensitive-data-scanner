@@ -120,10 +120,21 @@ fn future_version_is_refused_before_parsing_steps() {
 
 #[test]
 fn missing_version_is_refused() {
-    assert_eq!(
-        compile_error(&json!({"steps": [charset_step()]})),
-        ChainCompileError::MissingVersion
-    );
+    for config in [
+        json!({"steps": [charset_step()]}),
+        json!({}),
+        json!(null),
+        json!([charset_step()]),
+        json!("config"),
+        json!(1),
+        json!(true),
+    ] {
+        assert_eq!(
+            compile_error(&config),
+            ChainCompileError::MissingVersion,
+            "config {config}"
+        );
+    }
 }
 
 #[test]
@@ -142,7 +153,6 @@ fn invalid_versions_are_refused() {
 #[test]
 fn wrongly_typed_fields_fall_back() {
     for (config, reason) in [
-        (json!([charset_step()]), FallbackReason::Malformed),
         (
             json!({"version": 1, "steps": {"op": "Charset"}}),
             FallbackReason::InvalidValue,
