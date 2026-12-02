@@ -23,7 +23,7 @@ use super::Operand;
 use crate::scanner::regex_rule::{SharedRegex, get_memoized_regex};
 use crate::secondary_validation::chained_step::FailureClass;
 use crate::secondary_validation::chained_step::compile::{
-    ChainBuilder, CompileResult, FallbackReason, StepInputs, StepOutputs, fail,
+    ChainBuilder, CompileResult, FallbackReason, MAX_SLOTS, StepInputs, StepOutputs, fail,
 };
 use crate::secondary_validation::chained_step::since::SinceTable;
 use crate::secondary_validation::chained_step::value::{
@@ -179,7 +179,8 @@ impl RegexMatch {
         if !is_full_match {
             return Err(Failure::NoMatch);
         }
-        let mut group_spans: SmallVec<[(usize, regex_automata::Span); 2]> = SmallVec::new();
+        // Each capture defines a slot, so this capacity keeps every supported chain on the stack.
+        let mut group_spans: SmallVec<[(usize, regex_automata::Span); MAX_SLOTS]> = SmallVec::new();
         for &(group_index, slot) in &self.captures {
             let group_span = entry
                 .captures
@@ -251,6 +252,34 @@ mod test {
             "tkn_abc_42",
             ChainOutcome::Valid,
         );
+    }
+
+    #[test]
+    fn every_capture_is_stored_up_to_the_slot_limit() {
+        for count in [3, 8, MAX_SLOTS - 1] {
+            let mut pattern = String::new();
+            let mut input = String::new();
+            let mut captures = serde_json::Map::new();
+            let mut comparisons = Vec::new();
+            for index in 0..count {
+                let letter = char::from(b'a' + (index % 26) as u8);
+                let group = format!("g{index}");
+                let variable = format!("v{index}");
+                pattern.push_str(&format!("(?<{group}>{letter})"));
+                input.push(letter);
+                captures.insert(variable.clone(), json!(group));
+                comparisons.push(check(
+                    "Compare",
+                    json!({"a": format!("${variable}"), "b": letter.to_string(), "operator": "="}),
+                ));
+            }
+            let mut steps = vec![regex_step(
+                json!({"param": "$GLOBAL_MATCH", "pattern": pattern}),
+                json!(captures),
+            )];
+            steps.extend(comparisons);
+            evaluates_to(&chain(steps), &input, ChainOutcome::Valid);
+        }
     }
 
     #[test]
