@@ -43,6 +43,15 @@ func TestUnknownValidatorWithPassDefaultResponseKeepsMatches(t *testing.T) {
 	}
 }
 
+func TestUnknownValidatorWithFailDefaultResponseDropsMatches(t *testing.T) {
+	validator := NewSecondaryValidator("FutureValidator").WithDefaultResponse(DefaultResponseFail)
+	scanner := createTestScanner(t, secretRuleWithValidator("future", validator))
+
+	if got := scanString(t, scanner, "a secret"); got != "a secret" {
+		t.Fatalf("scan = %q", got)
+	}
+}
+
 func TestSecondaryValidatorDefaultResponseRoundTrips(t *testing.T) {
 	raw := `{"type":"FutureValidator","config":{"a":[1,2]},"default_response":"fail"}`
 	var validator SecondaryValidator
