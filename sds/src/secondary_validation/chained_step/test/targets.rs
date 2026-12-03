@@ -1,11 +1,12 @@
 //! Target-rule formats from the credential-rules survey, exercised with fake tokens that have the
-//! same structure as the real ones. Each checksum is computed in the test with `crc32fast` and the
-//! reference encoders (`base62`, `base64`, `format!`), independently of the chain under test.
+//! same structure as the real ones. Each checksum is computed in the test with `crc32fast`, a
+//! bitwise CRC-32C and the reference encoders (`base62`, `bitcoin`'s base58, `base64`, `format!`),
+//! independently of the chain under test.
 
 use super::{check, compiled, step};
 use crate::secondary_validation::chained_step::ChainOutcome;
 use base64::Engine;
-use base64::engine::general_purpose::STANDARD_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use serde_json::{Value as JsonValue, json};
 
 const FAKE_BODIES: [&str; 4] = [
@@ -188,4 +189,218 @@ fn confluent_style_token() {
         10,
         "FKCF",
     );
+}
+
+/// Bitwise, so it is independent of the engine's table-driven CRC-32C.
+fn crc32c_reference(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(!0u32, |mut crc, &byte| {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0x82F6_3B78
+            } else {
+                crc >> 1
+            };
+        }
+        crc
+    })
+}
+
+/// The 6-digit base58 value of a 32-bit checksum. The Bitcoin encoder writes leading zero bytes as
+/// `1`, the zero digit, so the value is unchanged; padding with `1` keeps it unchanged too.
+fn base58_digits(value: u32) -> String {
+    format!("{:1>6}", bitcoin::base58::encode(&value.to_be_bytes()))
+}
+
+/// A token ending in the CRC-32C of everything before it, written as 6 base58 digits.
+fn crc32c_base58_trailer_chain() -> JsonValue {
+    json!({"version": 1, "steps": [
+        step("Extract", json!({"param": "$GLOBAL_MATCH", "slice": "[:-6]"}), json!("payload")),
+        step("Extract", json!({"param": "$GLOBAL_MATCH", "slice": "[-6:]"}), json!("embedded")),
+        check("VerifyChecksum", json!({
+            "payload": "$payload", "embedded": "$embedded", "alg": "crc32c", "scheme": "base58"})),
+    ]})
+}
+
+#[test]
+fn crc32c_base58_trailer_token() {
+    assert_target(
+        &crc32c_base58_trailer_chain(),
+        |body| {
+            let payload = format!("fk_{body}");
+            let checksum = base58_digits(crc32c_reference(payload.as_bytes()));
+            format!("{payload}{checksum}")
+        },
+        5,
+        "abc",
+    );
+}
+
+fn assert_json_token(
+    chain: &JsonValue,
+    make_token: impl Fn(&str) -> String,
+    cases: &[(&str, ChainOutcome)],
+) {
+    let chain = compiled(chain);
+    for &(json, expected) in cases {
+        let token = make_token(json);
+        assert_eq!(chain.evaluate(&token), expected, "{json} as {token}");
+    }
+}
+
+/// `fk_<base64 JSON object>`, which must hold `a`, `b` and the nested `/c/d`.
+fn prefixed_json_chain() -> JsonValue {
+    json!({"version": 1, "steps": [
+        step("Extract", json!({"param": "$GLOBAL_MATCH", "slice": "[3:]"}), json!("encoded")),
+        step("Decode", json!({"param": "$encoded", "scheme": "base64"}), json!("payload")),
+        check("JSONParse", json!({"param": "$payload", "require": {
+            "a": {"type": "Present"}, "b": {"type": "Present"}, "/c/d": {"type": "Present"}}})),
+    ]})
+}
+
+#[test]
+fn prefixed_json_token() {
+    assert_json_token(
+        &prefixed_json_chain(),
+        |json| format!("fk_{}", STANDARD.encode(json)),
+        &[
+            (r#"{"a":"x","b":1,"c":{"d":true}}"#, ChainOutcome::Valid),
+            (
+                r#"{"c":{"d":null},"b":1,"e":[],"a":"x"}"#,
+                ChainOutcome::Valid,
+            ),
+            (r#"{"a":"x","b":1}"#, ChainOutcome::Invalid),
+            (r#"{"a":"x","b":1,"c":"d"}"#, ChainOutcome::Invalid),
+            ("a=x;b=1", ChainOutcome::Invalid),
+        ],
+    );
+    assert_eq!(
+        compiled(&prefixed_json_chain()).evaluate("fk_not*base64"),
+        ChainOutcome::Invalid
+    );
+}
+
+/// `fk.<base64url JSON, no padding>.<signature>`, whose `a` must be lowercase letters.
+fn dotted_json_segment_chain() -> JsonValue {
+    json!({"version": 1, "steps": [
+        step("Split", json!({"param": "$GLOBAL_MATCH", "separator": ".", "occurrence": 0}),
+            json!({"after": "rest"})),
+        step("Split", json!({"param": "$rest", "separator": ".", "occurrence": 0}),
+            json!({"before": "encoded"})),
+        step("Decode", json!({"param": "$encoded", "scheme": "base64url_nopad"}), json!("payload")),
+        check("JSONParse", json!({"param": "$payload", "require": {
+            "a": {"type": "RegexMatch", "config": "[a-z]+"}}})),
+    ]})
+}
+
+#[test]
+fn dotted_json_segment_token() {
+    assert_json_token(
+        &dotted_json_segment_chain(),
+        |json| format!("fk.{}.sig", URL_SAFE_NO_PAD.encode(json)),
+        &[
+            (r#"{"a":"xyz"}"#, ChainOutcome::Valid),
+            (r#"{"b":1,"a":"x"}"#, ChainOutcome::Valid),
+            (r#"{"a":"xy1"}"#, ChainOutcome::Invalid),
+            (r#"{"b":"xyz"}"#, ChainOutcome::Invalid),
+        ],
+    );
+}
+
+/// A whole token checked against a few corruptions, made with `corrupt`: a changed checksum
+/// character, a changed payload character, and an unstructured value.
+fn assert_fixed_token(
+    chain: &JsonValue,
+    token: &str,
+    corrupt: impl Fn(&str, usize) -> String,
+    corrupt_at: usize,
+    unstructured: &str,
+) {
+    let chain = compiled(chain);
+    assert_eq!(chain.evaluate(token), ChainOutcome::Valid, "{token}");
+    for index in [token.len() - 1, corrupt_at] {
+        let corrupted = corrupt(token, index);
+        assert_eq!(
+            chain.evaluate(&corrupted),
+            ChainOutcome::Invalid,
+            "{corrupted}"
+        );
+    }
+    assert_eq!(
+        chain.evaluate(unstructured),
+        ChainOutcome::Invalid,
+        "{unstructured}"
+    );
+}
+
+/// An uppercase bech32 key, its checksum computed and decoded in separate steps. Generated with
+/// a Python bech32 encoder for a fake human-readable part.
+const FAKE_BECH32_KEY: &str =
+    "FAKE-SECRET-KEY-15FERYXHRDZ9M6Y09MR8WRERWZGJ6F8NTXVHXYRDLM5AAHN0T09NL9XGUET";
+
+#[test]
+fn bech32_key_checked_with_separate_steps() {
+    let chain = json!({"version": 1, "steps": [
+        step("Extract", json!({"param": "$GLOBAL_MATCH", "slice": "[:-6]"}), json!("payload")),
+        step("Extract", json!({"param": "$GLOBAL_MATCH", "slice": "[-6:]"}), json!("embedded")),
+        step("Checksum", json!({"param": "$payload", "alg": "bech32"}), json!("computed")),
+        step("Decode", json!({"param": "$embedded", "scheme": "bech32", "as": "int"}),
+            json!("embedded_value")),
+        check("Compare", json!({"a": "$computed", "b": "$embedded_value", "operator": "="})),
+    ]});
+    // Stays uppercase and in the bech32 alphabet, so only the checksum can reject it.
+    let corrupt = |token: &str, index: usize| -> String {
+        token
+            .char_indices()
+            .map(|(position, c)| match (position == index, c) {
+                (true, 'Q') => 'P',
+                (true, _) => 'Q',
+                (false, c) => c,
+            })
+            .collect()
+    };
+    assert_fixed_token(&chain, FAKE_BECH32_KEY, corrupt, 20, "NOSEPARATOR");
+}
+
+/// Marvin32 vectors generated with a Python port of Microsoft's reference (checked against its
+/// published vectors) and the fake seed `SdsTest0`. This one is the base64 of 29 random bytes
+/// followed by the little-endian Marvin32 of those bytes.
+const FAKE_MARVIN_TRAILER_KEY: &str = "Rx2qspkuVp8AaTJ4r8GHJQ0lZsqnZ18hbmawL4ROaVGD";
+
+#[test]
+fn marvin32_trailer_in_decoded_bytes() {
+    let chain = json!({"version": 1, "steps": [
+        step("Decode", json!({"param": "$GLOBAL_MATCH", "scheme": "base64"}), json!("decoded")),
+        step("Extract", json!({"param": "$decoded", "slice": "[:-4]"}), json!("payload")),
+        step("Extract", json!({"param": "$decoded", "slice": "[-4:]"}), json!("embedded")),
+        step("Checksum", json!({"param": "$payload", "alg": "marvin32", "seed": "SdsTest0"}),
+            json!("computed")),
+        step("Encode", json!({"param": "$computed", "scheme": "hex", "endian": "little"}),
+            json!("computed_hex")),
+        step("Encode", json!({"param": "$embedded", "scheme": "hex"}), json!("embedded_hex")),
+        check("Compare", json!({"a": "$computed_hex", "b": "$embedded_hex", "operator": "="})),
+    ]});
+    assert_fixed_token(&chain, FAKE_MARVIN_TRAILER_KEY, flip, 5, "not*base64");
+}
+
+/// The base64 of 60 random bytes, then the base64 of the first 3 bytes of their little-endian
+/// Marvin32 (seed `SdsTest0`).
+const FAKE_MARVIN_SEGMENT_KEY: &str =
+    "n4xCIozlpUCRFbsb7WfUXUw01XYnAiDN9EuGbOyrZCGTZl0beUS7fLkK3YsNjnv73efd6f+79s8p+p3ZIHu5";
+
+#[test]
+fn marvin32_of_a_leading_segment() {
+    let chain = json!({"version": 1, "steps": [
+        step("Extract", json!({"param": "$GLOBAL_MATCH", "slice": "[:80]"}), json!("encoded")),
+        step("Extract", json!({"param": "$GLOBAL_MATCH", "slice": "[80:]"}), json!("embedded")),
+        step("Decode", json!({"param": "$encoded", "scheme": "base64"}), json!("payload")),
+        step("Checksum", json!({"param": "$payload", "alg": "marvin32", "seed": "SdsTest0"}),
+            json!("computed")),
+        step("Encode", json!({"param": "$computed", "scheme": "base64_nopad", "endian": "little"}),
+            json!("computed_base64")),
+        step("Extract", json!({"param": "$computed_base64", "slice": "[:4]"}),
+            json!("computed_prefix")),
+        check("Compare", json!({"a": "$computed_prefix", "b": "$embedded", "operator": "="})),
+    ]});
+    assert_fixed_token(&chain, FAKE_MARVIN_SEGMENT_KEY, flip, 10, "short");
 }
