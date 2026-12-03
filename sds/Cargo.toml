@@ -100,7 +100,16 @@ harness = false
 name = "multithreaded_scanning"
 harness = false
 
+[[bench]]
+name = "chained_step_validator"
+harness = false
+
 [[bin]]
 name = "fuzz"
 path = "tools/fuzz/src/main.rs"
+required-features = ["sds-fuzz"]
+
+[[bin]]
+name = "fuzz_chained_step"
+path = "tools/fuzz/src/chained_step.rs"
 required-features = ["sds-fuzz"]

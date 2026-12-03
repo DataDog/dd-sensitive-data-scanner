@@ -12,6 +12,14 @@
 //! search would stop short on. Only named groups can be captured; a capture naming a group the
 //! pattern lacks is `malformed`, and `not_match` cannot have captures (`malformed`).
 //!
+//! Performance: RegexMatch is by far the most expensive op. Captures with a pattern whose groups
+//! can trade characters (`[A-Za-z0-9]+[A-Za-z0-9]{6}`) leave the regex engine on its slowest path:
+//! about 1.6 µs on a 184-byte Atlassian token, against about 180 ns for the whole hand-written
+//! validator. When a token has a fixed layout, `Extract` with negative bounds plus `Charset`
+//! expresses the same check without a regex; the parity chains do this and run within 2x of the
+//! hand-written validators (see `benches/chained_step_validator.rs`). Keep RegexMatch for
+//! structures that offsets can't describe, such as a decoded JSON-like payload.
+//!
 //! Runtime failures (see [`Failure::class`]):
 //! - `match` and the value does not fully match: **negative**;
 //! - `not_match` and the value fully matches: **negative**;

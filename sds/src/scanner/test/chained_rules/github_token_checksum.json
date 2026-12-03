@@ -29,17 +29,39 @@
             }
           },
           {
-            "name": "body_and_checksum",
-            "comment": "GithubTokenChecksum requires base62 only and more than 6 characters",
-            "op": "RegexMatch",
+            "name": "base62_only",
+            "op": "Charset",
             "input": {
               "param": "$last",
-              "pattern": "(?<body>[A-Za-z0-9]+)(?<checksum>[A-Za-z0-9]{6})"
-            },
-            "captures": {
-              "body": "body",
-              "checksum": "checksum"
+              "allowed": "A-Za-z0-9"
             }
+          },
+          {
+            "name": "more_than_6_characters",
+            "comment": "GithubTokenChecksum requires a non-empty body before the 6-character checksum",
+            "op": "Extract",
+            "input": {
+              "param": "$last",
+              "slice": "[7:]"
+            }
+          },
+          {
+            "name": "body",
+            "op": "Extract",
+            "input": {
+              "param": "$last",
+              "slice": "[:-6]"
+            },
+            "output": "body"
+          },
+          {
+            "name": "checksum",
+            "op": "Extract",
+            "input": {
+              "param": "$last",
+              "slice": "[-6:]"
+            },
+            "output": "checksum"
           },
           {
             "name": "verify",
@@ -103,17 +125,39 @@
             }
           },
           {
-            "name": "body_and_checksum",
-            "comment": "GithubTokenChecksum requires base62 only and more than 6 characters",
-            "op": "RegexMatch",
+            "name": "base62_only",
+            "op": "Charset",
             "input": {
               "param": "$last",
-              "pattern": "(?<body>[A-Za-z0-9]+)(?<checksum>[A-Za-z0-9]{6})"
-            },
-            "captures": {
-              "body": "body",
-              "checksum": "checksum"
+              "allowed": "A-Za-z0-9"
             }
+          },
+          {
+            "name": "more_than_6_characters",
+            "comment": "GithubTokenChecksum requires a non-empty body before the 6-character checksum",
+            "op": "Extract",
+            "input": {
+              "param": "$last",
+              "slice": "[7:]"
+            }
+          },
+          {
+            "name": "body",
+            "op": "Extract",
+            "input": {
+              "param": "$last",
+              "slice": "[:-6]"
+            },
+            "output": "body"
+          },
+          {
+            "name": "checksum",
+            "op": "Extract",
+            "input": {
+              "param": "$last",
+              "slice": "[-6:]"
+            },
+            "output": "checksum"
           },
           {
             "name": "verify",
@@ -228,17 +272,39 @@
             }
           },
           {
-            "name": "body_and_checksum",
-            "comment": "GithubTokenChecksum requires base62 only and more than 6 characters",
-            "op": "RegexMatch",
+            "name": "base62_only",
+            "op": "Charset",
             "input": {
               "param": "$last",
-              "pattern": "(?<body>[A-Za-z0-9]+)(?<checksum>[A-Za-z0-9]{6})"
-            },
-            "captures": {
-              "body": "body",
-              "checksum": "checksum"
+              "allowed": "A-Za-z0-9"
             }
+          },
+          {
+            "name": "more_than_6_characters",
+            "comment": "GithubTokenChecksum requires a non-empty body before the 6-character checksum",
+            "op": "Extract",
+            "input": {
+              "param": "$last",
+              "slice": "[7:]"
+            }
+          },
+          {
+            "name": "body",
+            "op": "Extract",
+            "input": {
+              "param": "$last",
+              "slice": "[:-6]"
+            },
+            "output": "body"
+          },
+          {
+            "name": "checksum",
+            "op": "Extract",
+            "input": {
+              "param": "$last",
+              "slice": "[-6:]"
+            },
+            "output": "checksum"
           },
           {
             "name": "verify",

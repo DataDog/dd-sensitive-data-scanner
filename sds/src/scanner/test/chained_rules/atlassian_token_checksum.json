@@ -13,16 +13,39 @@
         "version": 1,
         "steps": [
           {
-            "name": "prefix_and_suffix",
-            "comment": "AtlassianTokenChecksum requires a non-empty prefix; the CRC covers it, `=` included",
-            "op": "RegexMatch",
+            "name": "at_least_9_bytes",
+            "comment": "AtlassianTokenChecksum requires a non-empty prefix before the 8-character checksum",
+            "op": "Extract",
             "input": {
               "param": "$GLOBAL_MATCH",
-              "pattern": "(?<prefix>[A-Za-z0-9_=-]+)(?<suffix>[0-9A-Fa-f]{8})"
+              "slice": "[9:]"
+            }
+          },
+          {
+            "name": "prefix",
+            "comment": "The CRC covers everything before the checksum, `=` included",
+            "op": "Extract",
+            "input": {
+              "param": "$GLOBAL_MATCH",
+              "slice": "[:-8]"
             },
-            "captures": {
-              "prefix": "prefix",
-              "suffix": "suffix"
+            "output": "prefix"
+          },
+          {
+            "name": "suffix",
+            "op": "Extract",
+            "input": {
+              "param": "$GLOBAL_MATCH",
+              "slice": "[-8:]"
+            },
+            "output": "suffix"
+          },
+          {
+            "name": "prefix_charset",
+            "op": "Charset",
+            "input": {
+              "param": "$prefix",
+              "allowed": "A-Za-z0-9_=-"
             }
           },
           {

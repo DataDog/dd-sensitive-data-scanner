@@ -37,7 +37,8 @@ sds/                    # Single Rust crate
 │   ├── proximity_keywords/     # Keyword proximity detection
 │   └── ...
 ├── benches/            # Performance benchmarks
-└── tools/fuzz/         # AFL fuzzing target declared by sds/Cargo.toml
+├── tests/              # Integration tests: chained-step allocation gate and seeded fuzz run (run by `make test-rust`)
+└── tools/fuzz/         # AFL fuzzing targets declared by sds/Cargo.toml
 
 sds-go/                 # Go FFI wrapper
 └── go/                 # Go bindings
