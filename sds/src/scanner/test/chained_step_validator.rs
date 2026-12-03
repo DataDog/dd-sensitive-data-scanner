@@ -63,14 +63,25 @@ fn chain_sees_the_sds_match_capture_as_global_match() {
 }
 
 #[test]
-fn future_chain_version_disables_only_that_rule() {
+fn future_chain_version_follows_default_response() {
     let future_chain = json!({"version": 1_000_000, "steps": []});
-    let scanner = build_scanner(vec![
-        rule_with_validator("secret", chained_validator("pass", future_chain)),
-        plain_rule("foo"),
-    ]);
-
-    assert_eq!(scan(&scanner, "secret foo").0, "secret [REDACTED]");
+    for (default_response, expected) in [
+        ("pass", "[REDACTED] [REDACTED]"),
+        ("fail", "secret [REDACTED]"),
+    ] {
+        let scanner = build_scanner(vec![
+            rule_with_validator(
+                "secret",
+                chained_validator(default_response, future_chain.clone()),
+            ),
+            plain_rule("foo"),
+        ]);
+        assert_eq!(
+            scan(&scanner, "secret foo").0,
+            expected,
+            "{default_response}"
+        );
+    }
 }
 
 #[test]

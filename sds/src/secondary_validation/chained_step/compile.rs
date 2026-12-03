@@ -51,8 +51,8 @@ impl fmt::Display for FallbackReason {
     }
 }
 
-/// Build-time result of [`compile_chain`]. Version refusals disable the rule; `Fallback` means the
-/// validator becomes its constant `default_response`.
+/// Build-time result of [`compile_chain`]. `Fallback` and a future version make the validator its
+/// constant `default_response`; a missing or invalid version disables the rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChainCompileError {
     FutureVersion {

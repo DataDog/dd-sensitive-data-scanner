@@ -7,7 +7,9 @@
 //! [`compile_chain`] turns the validator `config` object into a [`CompiledChain`]:
 //! - a `version` newer than [`CHAINED_STEP_VALIDATOR_VERSION`], or a missing / invalid `version`,
 //!   is a refusal ([`ChainCompileError::FutureVersion`], [`ChainCompileError::MissingVersion`],
-//!   [`ChainCompileError::InvalidVersion`]): the caller disables the rule;
+//!   [`ChainCompileError::InvalidVersion`]). A future version follows `default_response`, like an
+//!   unknown validator type, since this runtime simply can't interpret the chain; a missing or
+//!   invalid one is a broken format, and the caller disables the rule;
 //! - anything else that cannot be compiled is [`ChainCompileError::Fallback`]: the caller replaces
 //!   the validator with its constant `default_response`.
 //!

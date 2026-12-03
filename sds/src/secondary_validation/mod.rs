@@ -245,8 +245,9 @@ impl Validator for ChainedStepValidator {
 }
 
 /// A chain is the only validator that can fail to parse, so it can't be loaded without a
-/// `default_response`. A version this runtime doesn't support disables the rule whatever the
-/// `default_response`, because the chain was written against semantics this runtime doesn't have.
+/// `default_response`. A chain this runtime can't interpret, including one written for a newer
+/// version, follows its `default_response`, like an unknown validator type. A chain without a
+/// usable version is a broken format rather than a newer one, so it disables the rule.
 fn compile_chained_step_validator(
     config: &serde_json::Value,
     default_response: Option<DefaultResponse>,
@@ -257,12 +258,10 @@ fn compile_chained_step_validator(
             chain,
             default_response,
         })),
-        Err(ChainCompileError::Fallback { .. }) => Some(constant_validator(default_response)),
-        Err(
-            ChainCompileError::FutureVersion { .. }
-            | ChainCompileError::MissingVersion
-            | ChainCompileError::InvalidVersion,
-        ) => None,
+        Err(ChainCompileError::Fallback { .. } | ChainCompileError::FutureVersion { .. }) => {
+            Some(constant_validator(default_response))
+        }
+        Err(ChainCompileError::MissingVersion | ChainCompileError::InvalidVersion) => None,
     }
 }
 
