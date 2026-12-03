@@ -709,7 +709,7 @@ impl Decode {
                         })?;
                 Value::Int(decoded)
             }
-            DecodeForm::Base64Bytes { variant } => {
+            &DecodeForm::Base64Bytes { variant } => {
                 let decoded_len = base64_decoded_len(frame.bytes(source)?)?;
                 let span = frame.write_scratch(Some(source), decoded_len, |text, out| {
                     decode_base64(variant, text, out)
