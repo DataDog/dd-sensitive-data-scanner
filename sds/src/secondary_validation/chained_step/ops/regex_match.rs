@@ -28,7 +28,7 @@
 //! - the thread-local regex cache could not be acquired: **error**.
 
 use super::Operand;
-use crate::scanner::regex_rule::{SharedRegex, get_memoized_regex};
+use crate::scanner::regex_rule::{RegexCacheKind, SharedRegex};
 use crate::secondary_validation::chained_step::FailureClass;
 use crate::secondary_validation::chained_step::compile::{
     ChainBuilder, CompileResult, FallbackReason, MAX_SLOTS, StepInputs, StepOutputs, fail,
@@ -117,7 +117,9 @@ impl RegexMatch {
             );
         }
         let full_match_pattern = format!("(?:{pattern})\\z");
-        let regex = match get_memoized_regex(&full_match_pattern, validate_and_create_regex) {
+        let regex = match RegexCacheKind::Rule
+            .get_or_compile(&full_match_pattern, validate_and_create_regex)
+        {
             Ok(regex) => regex,
             Err(error) => {
                 return fail(
@@ -251,6 +253,19 @@ mod test {
     #[test]
     fn alternation_full_match_is_not_cut_short_by_leftmost_first() {
         evaluates_to(&regex_check("a|ab", "match"), "ab", ChainOutcome::Valid);
+    }
+
+    #[test]
+    fn custom_regex_cannot_change_validator_case_sensitivity() {
+        let _custom = crate::get_memoized_regex(r"(?:widget)\z", |pattern| {
+            regex_automata::meta::Regex::new(&format!("(?i){pattern}"))
+        })
+        .unwrap();
+        evaluates_to(
+            &regex_check("widget", "match"),
+            "WIDGET",
+            ChainOutcome::Invalid,
+        );
     }
 
     #[test]
