@@ -1,5 +1,6 @@
 use crate::SharedPool;
 use crate::scanner::regex_rule::regex_store::{RegexCacheKey, SharedRegex, gc_regex_store};
+use crate::secondary_validation::chained_step::clear_chain_caches;
 use lazy_static::lazy_static;
 use regex_automata::meta::Regex as MetaRegex;
 use slotmap::SecondaryMap;
@@ -33,11 +34,13 @@ pub fn reset_regex_caches() {
     *REGEX_CACHE_STORE.write().unwrap() = new_regex_cache_pool();
 }
 
-/// Releases per-thread scratch, unreferenced compiled regexes, and cached prefilter conditions.
+/// Releases regex scratch space, unreferenced compiled regexes, and cached prefilter conditions.
+/// Each thread clears its chained step validator caches the next time it evaluates a chain.
 /// Call when the scanner is idle to reclaim memory.
 pub fn clear_all_caches() {
     reset_regex_caches();
     gc_regex_store();
+    clear_chain_caches();
     crate::scanner::prefilter::clear_cache();
 }
 
