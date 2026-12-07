@@ -2,12 +2,15 @@
 //! `Failure` enum whose `class()` is the single, auditable place where its runtime failures are
 //! classified as negative checks or errors.
 
+mod algorithm;
 mod charset;
 mod checksum;
 mod codec;
 mod compare;
 mod extract;
 mod format;
+mod json_parse;
+mod numeric;
 mod regex_match;
 mod split;
 mod verify_checksum;
@@ -83,6 +86,7 @@ pub(crate) enum CompiledOp {
     Encode(codec::Encode),
     Decode(codec::Decode),
     Compare(compare::Compare),
+    JsonParse(json_parse::JsonParse),
 }
 
 impl CompiledOp {
@@ -100,6 +104,7 @@ impl CompiledOp {
             CompiledOp::Encode(op) => op.run(frame).map_err(codec::EncodeFailure::class),
             CompiledOp::Decode(op) => op.run(frame).map_err(|failure| op.classify(failure)),
             CompiledOp::Compare(op) => op.run(frame).map_err(compare::Failure::class),
+            CompiledOp::JsonParse(op) => op.run(frame).map_err(json_parse::Failure::class),
         }
     }
 }
@@ -116,6 +121,7 @@ pub(crate) fn input_keys(kind: OpKind) -> SinceTable<()> {
         OpKind::Encode => codec::ENCODE_INPUT_KEYS,
         OpKind::Decode => codec::DECODE_INPUT_KEYS,
         OpKind::Compare => compare::INPUT_KEYS,
+        OpKind::JsonParse => json_parse::INPUT_KEYS,
     }
 }
 
@@ -147,6 +153,9 @@ pub(crate) fn compile_op(
         OpKind::Decode => CompiledOp::Decode(codec::Decode::compile(inputs, outputs, builder)?),
         OpKind::Compare => {
             CompiledOp::Compare(compare::Compare::compile(inputs, outputs, builder)?)
+        }
+        OpKind::JsonParse => {
+            CompiledOp::JsonParse(json_parse::JsonParse::compile(inputs, outputs, builder)?)
         }
     })
 }

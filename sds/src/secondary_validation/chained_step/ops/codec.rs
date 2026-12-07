@@ -1,30 +1,39 @@
 //! `Encode` and `Decode`: text encodings of bytes and ints.
 //!
-//! Schemes: `hex`, `base62` (alphabet `0-9A-Za-z`, as used by GitHub tokens), `base64`,
-//! `base64url`, `base64_nopad`, `base64url_nopad`. Padded base64 schemes require canonical
-//! padding when decoding; `_nopad` schemes reject it.
+//! Schemes: `hex`, `raw` (an int as its bytes), `base62` (alphabet `0-9A-Za-z`, as used by GitHub
+//! tokens), `base58` (Bitcoin alphabet), `bech32` (the bech32 alphabet
+//! `qpzry9x8gf2tvdw0s3jn54khce6mua7l`, decoded in either case), `numeric` (the digit set given in
+//! `alphabet`, at least 16 distinct printable ASCII symbols, the first being zero), `base64`,
+//! `base64url`, `base64_nopad`, `base64url_nopad`. base62, base58, bech32 and `numeric` are
+//! numeric schemes: they write an int's value. `alphabet` is required for `numeric` and rejected
+//! otherwise. Padded base64 schemes require canonical padding when decoding; `_nopad` schemes
+//! reject it.
 //!
 //! # Encode
 //!
 //! Inputs: `param` (bytes or int), `scheme`, `case` (`lower`, the default, or `upper`; hex only),
-//! `width` (int param, hex or base62 only), `endian` (`big`, the default, or `little`; int param,
-//! hex or base64 only).
-//! - Bytes are encoded as-is (base62 has no byte form: `malformed`).
-//! - For hex and base64, an int is first serialized to `bits / 8` bytes in `endian` order, so a
-//!   CRC32 always yields 8 hex digits (or 6 base64-nopad characters).
-//! - For base62, the numeric value is encoded.
+//! `width` (int param, hex or numeric schemes only), `endian` (`big`, the default, or `little`;
+//! int param, hex or base64 only).
+//! - Bytes are encoded as-is. With a numeric scheme, at most 8 bytes are written as their
+//!   big-endian number, each leading zero byte as one zero digit (the base-x convention); longer
+//!   input is an **error**. `raw` has no byte form (`malformed`).
+//! - For hex, raw and base64, an int is first serialized to `bits / 8` bytes (rounded up) in
+//!   `endian` order, so a CRC32 always yields 8 hex digits (or 6 base64-nopad characters, or 4
+//!   raw bytes).
+//! - For numeric schemes, the int's value is encoded.
 //! - `width` zero-pads on the left. It defaults to the minimum digit count that fits any value
-//!   of the int's `bits` (8 hex / 6 base62 digits for 32 bits). It must be at least that count
-//!   (`invalid_value`), so every value fits, and at most 64 (`limit_exceeded`).
+//!   of the int's `bits` (8 hex / 6 base62 or base58 digits for 32 bits). It must be at least
+//!   that count (`invalid_value`), so every value fits, and at most 64 (`limit_exceeded`).
 //!
 //! Runtime failures (see [`EncodeFailure::class`]):
 //! - scratch budget exceeded: **error**.
 //!
 //! # Decode
 //!
-//! Inputs: `param` (bytes), `scheme`, `as` (`bytes`, the default, or `int`), `endian` (`as: int`
-//! with hex or base64 only; default `big`), `on_failure` (`pass` or `fail`, optional). base62
-//! only decodes `as: int`. `as: int` produces an int with `bits = 64`. Hex accepts mixed case.
+//! Inputs: `param` (bytes), `scheme`, `alphabet`, `as` (`bytes`, the default, or `int`), `endian`
+//! (`as: int` with hex, raw or base64 only; default `big`), `on_failure` (`pass` or `fail`,
+//! optional). Numeric schemes and `raw` only decode `as: int` (their default). `as: int`
+//! produces an int with `bits = 64`; `raw` reads 1 to 8 bytes. Hex accepts mixed case.
 //!
 //! `on_failure` lets the rule decide what any decoding failure below means, ending the chain:
 //! `pass` keeps the match, `fail` drops it. Every decoding failure is already negative, so `fail`
@@ -39,10 +48,15 @@
 //! - empty input with `as: int`: **negative** (there is no number);
 //! - `as: int` overflow: **negative**, since no checksum this engine computes is wider than 64
 //!   bits. The length is checked before the content: hex longer than 16 digits, base64 longer
-//!   than 12 characters or decoding to more than 8 bytes, and base62 values above `u64::MAX`;
+//!   than 12 characters or decoding to more than 8 bytes, raw longer than 8 bytes, and numeric
+//!   values above `u64::MAX`;
 //! - scratch budget exceeded: **error**.
 
 use super::Operand;
+use super::numeric::{
+    MAX_NUMERIC_BYTES, MAX_NUMERIC_BYTES_DIGITS, MAX_NUMERIC_DIGITS, NumericAlphabet, NumericBase,
+    NumericDecodeError,
+};
 use crate::secondary_validation::chained_step::FailureClass;
 use crate::secondary_validation::chained_step::compile::{
     ChainBuilder, CompileResult, FallbackReason, StepInputs, StepOutputs, fail,
@@ -57,6 +71,7 @@ use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_S
 pub(crate) const ENCODE_INPUT_KEYS: SinceTable<()> = &[
     ("param", (), 1),
     ("scheme", (), 1),
+    ("alphabet", (), 1),
     ("case", (), 1),
     ("width", (), 1),
     ("endian", (), 1),
@@ -65,6 +80,7 @@ pub(crate) const ENCODE_INPUT_KEYS: SinceTable<()> = &[
 pub(crate) const DECODE_INPUT_KEYS: SinceTable<()> = &[
     ("param", (), 1),
     ("scheme", (), 1),
+    ("alphabet", (), 1),
     ("as", (), 1),
     ("endian", (), 1),
     ("on_failure", (), 1),
@@ -72,11 +88,70 @@ pub(crate) const DECODE_INPUT_KEYS: SinceTable<()> = &[
 
 pub(crate) const MAX_WIDTH: u64 = 64;
 
+/// The names a rule can give `scheme`; [`compile_scheme`] resolves them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SchemeName {
+    Hex,
+    Raw,
+    Numeric(NumericBase),
+    CustomNumeric,
+    Base64(Base64Variant),
+}
+
+const SCHEME_NAMES: SinceTable<SchemeName> = &[
+    ("hex", SchemeName::Hex, 1),
+    ("raw", SchemeName::Raw, 1),
+    ("base62", SchemeName::Numeric(NumericBase::Base62), 1),
+    ("base58", SchemeName::Numeric(NumericBase::Base58), 1),
+    ("bech32", SchemeName::Numeric(NumericBase::Bech32), 1),
+    ("numeric", SchemeName::CustomNumeric, 1),
+    ("base64", SchemeName::Base64(Base64Variant::Standard), 1),
+    ("base64url", SchemeName::Base64(Base64Variant::UrlSafe), 1),
+    (
+        "base64_nopad",
+        SchemeName::Base64(Base64Variant::StandardNoPad),
+        1,
+    ),
+    (
+        "base64url_nopad",
+        SchemeName::Base64(Base64Variant::UrlSafeNoPad),
+        1,
+    ),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Scheme {
     Hex,
-    Base62,
+    /// An int as its bytes, `bits / 8` of them (rounded up) in `endian` order.
+    Raw,
+    Numeric(NumericAlphabet),
     Base64(Base64Variant),
+}
+
+/// Reads `scheme` and, for `numeric`, the `alphabet` it needs.
+pub(super) fn compile_scheme(
+    inputs: &StepInputs<'_>,
+    builder: &mut ChainBuilder,
+) -> CompileResult<Scheme> {
+    let name = inputs.required_choice("scheme", SCHEME_NAMES, builder)?;
+    let alphabet = inputs.literal("alphabet")?;
+    match (name, alphabet) {
+        (SchemeName::CustomNumeric, Some(alphabet)) => match NumericAlphabet::custom(alphabet) {
+            Ok(alphabet) => Ok(Scheme::Numeric(alphabet)),
+            Err(detail) => fail(FallbackReason::InvalidValue, detail),
+        },
+        (SchemeName::CustomNumeric, None) => {
+            fail(FallbackReason::Malformed, "`numeric` needs an `alphabet`")
+        }
+        (_, Some(_)) => fail(
+            FallbackReason::InvalidValue,
+            "`alphabet` only applies to `numeric`",
+        ),
+        (SchemeName::Hex, None) => Ok(Scheme::Hex),
+        (SchemeName::Raw, None) => Ok(Scheme::Raw),
+        (SchemeName::Numeric(base), None) => Ok(Scheme::Numeric(NumericAlphabet::named(base))),
+        (SchemeName::Base64(variant), None) => Ok(Scheme::Base64(variant)),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,23 +172,6 @@ impl Base64Variant {
         }
     }
 }
-
-pub(super) const SCHEMES: SinceTable<Scheme> = &[
-    ("hex", Scheme::Hex, 1),
-    ("base62", Scheme::Base62, 1),
-    ("base64", Scheme::Base64(Base64Variant::Standard), 1),
-    ("base64url", Scheme::Base64(Base64Variant::UrlSafe), 1),
-    (
-        "base64_nopad",
-        Scheme::Base64(Base64Variant::StandardNoPad),
-        1,
-    ),
-    (
-        "base64url_nopad",
-        Scheme::Base64(Base64Variant::UrlSafeNoPad),
-        1,
-    ),
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Case {
@@ -153,12 +211,15 @@ const ON_FAILURE: SinceTable<OnFailure> =
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EncodeFailure {
+    /// The byte form of a numeric scheme takes at most 8 bytes.
+    TooManyBytes,
     Frame(FrameFailure),
 }
 
 impl EncodeFailure {
     pub fn class(self) -> FailureClass {
         match self {
+            EncodeFailure::TooManyBytes => FailureClass::Error,
             EncodeFailure::Frame(_) => FailureClass::Error,
         }
     }
@@ -199,7 +260,7 @@ impl From<FrameFailure> for DecodeFailure {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum EncodeForm {
     HexBytes {
         case: Case,
@@ -210,8 +271,16 @@ enum EncodeForm {
         endian: Endian,
         width: usize,
     },
-    Base62Int {
+    RawInt {
+        byte_len: usize,
+        endian: Endian,
+    },
+    NumericInt {
+        alphabet: NumericAlphabet,
         width: usize,
+    },
+    NumericBytes {
+        alphabet: NumericAlphabet,
     },
     Base64Bytes {
         variant: Base64Variant,
@@ -237,7 +306,7 @@ impl Encode {
         builder: &mut ChainBuilder,
     ) -> CompileResult<Self> {
         let param = inputs.required_operand("param", builder)?;
-        let scheme = inputs.required_choice("scheme", SCHEMES, builder)?;
+        let scheme = compile_scheme(inputs, builder)?;
         let case = inputs.choice("case", CASES, builder)?;
         let width = inputs.unsigned("width")?;
         let endian = inputs.choice("endian", ENDIANS, builder)?;
@@ -249,10 +318,10 @@ impl Encode {
             if param.ty == SlotType::Bytes {
                 return fail(FallbackReason::Malformed, "`width` requires an int `param`");
             }
-            if !matches!(scheme, Scheme::Hex | Scheme::Base62) {
+            if !matches!(scheme, Scheme::Hex | Scheme::Numeric(_)) {
                 return fail(
                     FallbackReason::InvalidValue,
-                    "`width` only applies to `hex` and `base62`",
+                    "`width` only applies to `hex` and numeric schemes",
                 );
             }
             if width > MAX_WIDTH {
@@ -269,10 +338,13 @@ impl Encode {
                     "`endian` requires an int `param`",
                 );
             }
-            if scheme == Scheme::Base62 {
+            if let Scheme::Numeric(alphabet) = &scheme {
                 return fail(
                     FallbackReason::InvalidValue,
-                    "`endian` does not apply to `base62`, which encodes the numeric value",
+                    format!(
+                        "`endian` does not apply to `{}`, which encodes the numeric value",
+                        alphabet.name()
+                    ),
                 );
             }
         }
@@ -284,7 +356,7 @@ impl Encode {
         let form = match (scheme, param.ty) {
             (Scheme::Hex, SlotType::Bytes) => EncodeForm::HexBytes { case },
             (Scheme::Hex, SlotType::Int { bits }) => {
-                let byte_len = usize::from(bits / 8);
+                let byte_len = usize::from(bits.div_ceil(8));
                 let natural_width = byte_len * 2;
                 let width = width.unwrap_or(natural_width);
                 if width < natural_width {
@@ -300,14 +372,19 @@ impl Encode {
                     width,
                 }
             }
-            (Scheme::Base62, SlotType::Bytes) => {
+            (Scheme::Raw, SlotType::Bytes) => {
                 return fail(
                     FallbackReason::Malformed,
-                    "`base62` encodes ints only, but `param` is bytes",
+                    "`raw` encodes ints only, but `param` is bytes",
                 );
             }
-            (Scheme::Base62, SlotType::Int { bits }) => {
-                let natural_width = max_base62_digits(bits);
+            (Scheme::Raw, SlotType::Int { bits }) => EncodeForm::RawInt {
+                byte_len: usize::from(bits.div_ceil(8)),
+                endian,
+            },
+            (Scheme::Numeric(alphabet), SlotType::Bytes) => EncodeForm::NumericBytes { alphabet },
+            (Scheme::Numeric(alphabet), SlotType::Int { bits }) => {
+                let natural_width = alphabet.max_digits(bits);
                 let width = width.unwrap_or(natural_width);
                 if width < natural_width {
                     return fail(
@@ -315,12 +392,12 @@ impl Encode {
                         format!("`width` must be at least {natural_width} for a {bits}-bit int"),
                     );
                 }
-                EncodeForm::Base62Int { width }
+                EncodeForm::NumericInt { alphabet, width }
             }
             (Scheme::Base64(variant), SlotType::Bytes) => EncodeForm::Base64Bytes { variant },
             (Scheme::Base64(variant), SlotType::Int { bits }) => EncodeForm::Base64Int {
                 variant,
-                byte_len: usize::from(bits / 8),
+                byte_len: usize::from(bits.div_ceil(8)),
                 endian,
             },
         };
@@ -333,8 +410,8 @@ impl Encode {
     }
 
     pub fn run(&self, frame: &mut Frame<'_>) -> Result<(), EncodeFailure> {
-        let span = match self.form {
-            EncodeForm::HexBytes { case } => {
+        let span = match &self.form {
+            &EncodeForm::HexBytes { case } => {
                 let source = self.param.load_span(frame)?;
                 let encoded_len = source
                     .len()
@@ -344,7 +421,7 @@ impl Encode {
                     write_hex(bytes, case, out)
                 })?
             }
-            EncodeForm::HexInt {
+            &EncodeForm::HexInt {
                 case,
                 byte_len,
                 endian,
@@ -363,31 +440,50 @@ impl Encode {
                     Ok::<usize, EncodeFailure>(width)
                 })?
             }
-            EncodeForm::Base62Int { width } => {
-                let mut digits = [0u8; 22];
-                let digit_count = base62::encode_bytes(self.param.load_int(frame)?, &mut digits)
-                    .map_err(|_| FrameFailure::DanglingReference)?;
-                let digits = digits
-                    .get(..digit_count)
-                    .ok_or(FrameFailure::DanglingReference)?;
+            &EncodeForm::RawInt { byte_len, endian } => {
+                let mut buffer = [0u8; 8];
+                let bytes =
+                    int_to_bytes(self.param.load_int(frame)?, byte_len, endian, &mut buffer)?;
+                frame.write_scratch(None, bytes.len(), |_, out| {
+                    out.get_mut(..bytes.len())
+                        .ok_or(FrameFailure::DanglingReference)?
+                        .copy_from_slice(bytes);
+                    Ok::<usize, EncodeFailure>(bytes.len())
+                })?
+            }
+            EncodeForm::NumericInt { alphabet, width } => {
+                let width = *width;
+                let mut buffer = [0u8; MAX_NUMERIC_DIGITS];
+                let digits = alphabet.encode(self.param.load_int(frame)?, &mut buffer);
                 // Compile time guarantees `width` fits any value of the slot's `bits`.
                 let padding = width
-                    .checked_sub(digit_count)
+                    .checked_sub(digits.len())
                     .ok_or(FrameFailure::DanglingReference)?;
                 frame.write_scratch(None, width, |_, out| {
                     let (pad, tail) = out
                         .split_at_mut_checked(padding)
                         .ok_or(FrameFailure::DanglingReference)?;
-                    pad.fill(b'0');
+                    pad.fill(alphabet.zero_digit());
                     tail.copy_from_slice(digits);
                     Ok::<usize, EncodeFailure>(width)
                 })?
             }
-            EncodeForm::Base64Bytes { variant } => {
+            EncodeForm::NumericBytes { alphabet } => {
+                let source = self.param.load_span(frame)?;
+                if source.len() > MAX_NUMERIC_BYTES {
+                    return Err(EncodeFailure::TooManyBytes);
+                }
+                frame.write_scratch(Some(source), MAX_NUMERIC_BYTES_DIGITS, |bytes, out| {
+                    alphabet
+                        .encode_bytes(bytes, out)
+                        .ok_or(EncodeFailure::Frame(FrameFailure::DanglingReference))
+                })?
+            }
+            &EncodeForm::Base64Bytes { variant } => {
                 let source = self.param.load_span(frame)?;
                 write_base64(frame, variant, Some(source), source.len(), None)?
             }
-            EncodeForm::Base64Int {
+            &EncodeForm::Base64Int {
                 variant,
                 byte_len,
                 endian,
@@ -466,28 +562,16 @@ fn int_to_bytes(
     buffer.get(range).ok_or(FrameFailure::DanglingReference)
 }
 
-/// The number of base62 digits needed for the largest `bits`-bit value.
-pub(super) fn max_base62_digits(bits: u8) -> usize {
-    let mut remaining = if bits >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << bits) - 1
-    };
-    let mut digits = 1;
-    while remaining >= 62 {
-        remaining /= 62;
-        digits += 1;
-    }
-    digits
-}
-
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum DecodeForm {
     HexBytes,
     HexInt {
         endian: Endian,
     },
-    Base62Int,
+    RawInt {
+        endian: Endian,
+    },
+    NumericInt(NumericAlphabet),
     Base64Bytes {
         variant: Base64Variant,
     },
@@ -517,32 +601,37 @@ impl Decode {
         builder: &mut ChainBuilder,
     ) -> CompileResult<Self> {
         let param = inputs.required_bytes_operand("param", builder)?;
-        let scheme = inputs.required_choice("scheme", SCHEMES, builder)?;
+        let scheme = compile_scheme(inputs, builder)?;
         let decode_as = inputs.choice("as", DECODE_AS, builder)?;
         let endian = inputs.choice("endian", ENDIANS, builder)?;
         let on_failure = inputs.choice("on_failure", ON_FAILURE, builder)?;
 
-        let decode_as = match (scheme, decode_as) {
-            (Scheme::Base62, Some(DecodeAs::Bytes)) => {
+        let decode_as = match (&scheme, decode_as) {
+            (Scheme::Numeric(alphabet), Some(DecodeAs::Bytes)) => {
                 return fail(
                     FallbackReason::InvalidValue,
-                    "`base62` decodes `as: int` only",
+                    format!("`{}` decodes `as: int` only", alphabet.name()),
                 );
             }
-            (Scheme::Base62, None) => DecodeAs::Int,
+            (Scheme::Raw, Some(DecodeAs::Bytes)) => {
+                return fail(FallbackReason::InvalidValue, "`raw` decodes `as: int` only");
+            }
+            (Scheme::Numeric(_) | Scheme::Raw, None) => DecodeAs::Int,
             (_, decode_as) => decode_as.unwrap_or(DecodeAs::Bytes),
         };
-        if endian.is_some() && (decode_as != DecodeAs::Int || scheme == Scheme::Base62) {
+        if endian.is_some() && (decode_as != DecodeAs::Int || matches!(scheme, Scheme::Numeric(_)))
+        {
             return fail(
                 FallbackReason::InvalidValue,
-                "`endian` only applies to `as: int` with `hex` or base64 schemes",
+                "`endian` only applies to `as: int` with `hex`, `raw` or base64 schemes",
             );
         }
         let endian = endian.unwrap_or(Endian::Big);
         let form = match (scheme, decode_as) {
             (Scheme::Hex, DecodeAs::Bytes) => DecodeForm::HexBytes,
             (Scheme::Hex, DecodeAs::Int) => DecodeForm::HexInt { endian },
-            (Scheme::Base62, _) => DecodeForm::Base62Int,
+            (Scheme::Raw, _) => DecodeForm::RawInt { endian },
+            (Scheme::Numeric(alphabet), _) => DecodeForm::NumericInt(alphabet),
             (Scheme::Base64(variant), DecodeAs::Bytes) => DecodeForm::Base64Bytes { variant },
             (Scheme::Base64(variant), DecodeAs::Int) => DecodeForm::Base64Int { variant, endian },
         };
@@ -573,7 +662,7 @@ impl Decode {
 
     pub fn run(&self, frame: &mut Frame<'_>) -> Result<(), DecodeFailure> {
         let source = self.param.load_span(frame)?;
-        let value = match self.form {
+        let value = match &self.form {
             DecodeForm::HexBytes => {
                 if source.len() % 2 != 0 {
                     return Err(DecodeFailure::OddLength);
@@ -581,7 +670,7 @@ impl Decode {
                 let span = frame.write_scratch(Some(source), source.len() / 2, decode_hex)?;
                 Value::Bytes(span)
             }
-            DecodeForm::HexInt { endian } => {
+            &DecodeForm::HexInt { endian } => {
                 let text = frame.bytes(source)?;
                 if text.len() > MAX_HEX_INT_DIGITS {
                     return Err(DecodeFailure::Overflow);
@@ -599,23 +688,35 @@ impl Decode {
                     .ok_or(DecodeFailure::Frame(FrameFailure::DanglingReference))?;
                 Value::Int(bytes_to_int(bytes, endian))
             }
-            DecodeForm::Base62Int => {
-                let text = frame.bytes(source)?;
-                let decoded = base62::decode(text).map_err(|error| match error {
-                    base62::DecodeError::EmptyInput => DecodeFailure::EmptyInput,
-                    base62::DecodeError::InvalidBase62Byte(_, _) => DecodeFailure::InvalidCharacter,
-                    base62::DecodeError::ArithmeticOverflow => DecodeFailure::Overflow,
-                })?;
-                Value::Int(u64::try_from(decoded).map_err(|_| DecodeFailure::Overflow)?)
+            &DecodeForm::RawInt { endian } => {
+                let bytes = frame.bytes(source)?;
+                if bytes.is_empty() {
+                    return Err(DecodeFailure::EmptyInput);
+                }
+                if bytes.len() > 8 {
+                    return Err(DecodeFailure::Overflow);
+                }
+                Value::Int(bytes_to_int(bytes, endian))
             }
-            DecodeForm::Base64Bytes { variant } => {
+            DecodeForm::NumericInt(alphabet) => {
+                let decoded =
+                    alphabet
+                        .decode(frame.bytes(source)?)
+                        .map_err(|error| match error {
+                            NumericDecodeError::EmptyInput => DecodeFailure::EmptyInput,
+                            NumericDecodeError::InvalidCharacter => DecodeFailure::InvalidCharacter,
+                            NumericDecodeError::Overflow => DecodeFailure::Overflow,
+                        })?;
+                Value::Int(decoded)
+            }
+            &DecodeForm::Base64Bytes { variant } => {
                 let decoded_len = base64_decoded_len(frame.bytes(source)?)?;
                 let span = frame.write_scratch(Some(source), decoded_len, |text, out| {
                     decode_base64(variant, text, out)
                 })?;
                 Value::Bytes(span)
             }
-            DecodeForm::Base64Int { variant, endian } => {
+            &DecodeForm::Base64Int { variant, endian } => {
                 let text = frame.bytes(source)?;
                 if text.len() > MAX_BASE64_INT_CHARS {
                     return Err(DecodeFailure::Overflow);
@@ -941,7 +1042,7 @@ mod test {
                 FallbackReason::InvalidValue,
             ),
             (
-                encode_bytes_chain(json!({"scheme": "base62"})),
+                encode_bytes_chain(json!({"scheme": "raw"})),
                 FallbackReason::Malformed,
             ),
         ] {
@@ -961,8 +1062,14 @@ mod test {
     #[test]
     fn max_base62_digits_matches_bit_widths() {
         // 64 bits takes the branch that avoids overflowing `1 << bits`.
-        assert_eq!(max_base62_digits(32), 6);
-        assert_eq!(max_base62_digits(64), 11);
+        assert_eq!(
+            NumericAlphabet::named(NumericBase::Base62).max_digits(32),
+            6
+        );
+        assert_eq!(
+            NumericAlphabet::named(NumericBase::Base62).max_digits(64),
+            11
+        );
     }
 
     // ---- Decode ----
@@ -1267,5 +1374,130 @@ mod test {
             json!("decoded"),
         )]);
         evaluates_to(&config, &"A".repeat(6000), ChainOutcome::Error);
+    }
+
+    // ---- raw, byte form and custom alphabets ----
+
+    /// `crc32("foo")` is `0x8c736521`.
+    fn crc_of_foo() -> JsonValue {
+        step(
+            "Checksum",
+            json!({"param": "foo", "alg": "crc32"}),
+            json!("crc"),
+        )
+    }
+
+    #[test]
+    fn raw_writes_an_int_as_its_bytes_and_reads_them_back() {
+        let config = chain(vec![
+            crc_of_foo(),
+            step(
+                "Encode",
+                json!({"param": "$crc", "scheme": "raw", "endian": "little"}),
+                json!("raw"),
+            ),
+            step(
+                "Encode",
+                json!({"param": "$raw", "scheme": "hex"}),
+                json!("raw_hex"),
+            ),
+            check(
+                "Compare",
+                json!({"a": "$raw_hex", "b": "2165738c", "operator": "="}),
+            ),
+            step(
+                "Decode",
+                json!({"param": "$raw", "scheme": "raw", "endian": "little"}),
+                json!("back"),
+            ),
+            check(
+                "Compare",
+                json!({"a": "$back", "b": "$crc", "operator": "="}),
+            ),
+        ]);
+        evaluates_to(&config, "any", ChainOutcome::Valid);
+    }
+
+    /// Decodes `$GLOBAL_MATCH` from hex and writes it in base58's byte form.
+    fn base58_byte_form_chain(expected: &str) -> JsonValue {
+        chain(vec![
+            step(
+                "Decode",
+                json!({"param": "$GLOBAL_MATCH", "scheme": "hex"}),
+                json!("bytes"),
+            ),
+            step(
+                "Encode",
+                json!({"param": "$bytes", "scheme": "base58"}),
+                json!("text"),
+            ),
+            check(
+                "Compare",
+                json!({"a": "$text", "b": expected, "operator": "="}),
+            ),
+        ])
+    }
+
+    #[test]
+    fn numeric_byte_form_matches_the_base_x_convention() {
+        let expected = bitcoin::base58::encode(&[0, 0, 0xff, 0x10]);
+        evaluates_to(
+            &base58_byte_form_chain(&expected),
+            "0000ff10",
+            ChainOutcome::Valid,
+        );
+    }
+
+    #[test]
+    fn numeric_byte_form_of_more_than_8_bytes_is_error() {
+        evaluates_to(
+            &base58_byte_form_chain("x"),
+            "000102030405060708",
+            ChainOutcome::Error,
+        );
+    }
+
+    #[test]
+    fn custom_alphabet_writes_digits_with_its_symbols() {
+        // 27 in base 26 is `bb`; the 64-bit default width pads with the zero symbol `a`.
+        let config = chain(vec![
+            step(
+                "Decode",
+                json!({"param": "$GLOBAL_MATCH", "scheme": "hex", "as": "int"}),
+                json!("value"),
+            ),
+            step(
+                "Encode",
+                json!({"param": "$value", "scheme": "numeric",
+                       "alphabet": "abcdefghijklmnopqrstuvwxyz"}),
+                json!("text"),
+            ),
+            check(
+                "Compare",
+                json!({"a": "$text", "b": "aaaaaaaaaaaabb", "operator": "="}),
+            ),
+        ]);
+        evaluates_to(&config, "1b", ChainOutcome::Valid);
+    }
+
+    #[test]
+    fn scheme_alphabet_mismatches_fall_back() {
+        for (inputs, reason) in [
+            (json!({"scheme": "numeric"}), FallbackReason::Malformed),
+            (
+                json!({"scheme": "hex", "alphabet": "abcdefghijklmnopqrstuvwxyz"}),
+                FallbackReason::InvalidValue,
+            ),
+            (
+                json!({"scheme": "numeric", "alphabet": "abc"}),
+                FallbackReason::InvalidValue,
+            ),
+            (
+                json!({"scheme": "raw", "as": "bytes"}),
+                FallbackReason::InvalidValue,
+            ),
+        ] {
+            assert_fallback(&decode_chain(inputs), reason);
+        }
     }
 }

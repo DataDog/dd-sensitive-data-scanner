@@ -62,7 +62,8 @@ chrono = { version = "0.4", features = ["serde"] }
 slotmap = "1.0.7"
 smallvec = "1.15.1"
 base64 = "0.22.1"
-serde_json = "1.0.114"
+# `raw_value` lets JSONParse borrow a field as its exact span in the input, without building a tree.
+serde_json = { version = "1.0.114", features = ["raw_value"] }
 rayon = { version = "1.10.0", optional = true }
 bitcoin = "0.32.6"
 iso_iec_7064 = "0.1.1"
