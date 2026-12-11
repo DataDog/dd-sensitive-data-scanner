@@ -79,6 +79,16 @@ mod tests {
                 want,
                 "host header for endpoint {endpoint}"
             );
+            let authorization = headers.get("authorization").unwrap().to_str().unwrap();
+            let signed = authorization
+                .split("SignedHeaders=")
+                .nth(1)
+                .and_then(|s| s.split(',').next())
+                .unwrap_or_default();
+            assert!(
+                signed.split(';').any(|h| h == "host"),
+                "authorization for endpoint {endpoint} leaves out the host header: {authorization}"
+            );
         }
     }
 }
