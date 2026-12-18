@@ -1196,6 +1196,14 @@ impl ScannerBuilder<'_> {
             })
             .collect::<Result<Vec<RootCompiledRule>, CreateScannerError>>()?;
 
+        if cfg!(feature = "fail-on-disabled-rules")
+            && let Some(rule_index) = compiled_rules
+                .iter()
+                .position(|rule| rule.inner.is_disabled())
+        {
+            return Err(CreateScannerError::RuleDisabled { rule_index });
+        }
+
         for rule in compiled_rules
             .iter()
             .filter(|rule| rule.inner.is_disabled())
