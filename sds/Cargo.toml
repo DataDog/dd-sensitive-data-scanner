@@ -28,6 +28,10 @@ dd_sds_go = ["dd-sds", "sds-bindings-utils", "dep:serde_path_to_error"]
 # `bench` re-exports `Validator`, which the fuzz targets use.
 sds-fuzz = ["dd-sds", "bench", "dep:afl", "dep:rand"]
 testing = []
+# Makes `ScannerBuilder::build` fail with `CreateScannerError::RuleDisabled` instead of silently
+# disabling a rule this runtime cannot load (e.g. an unknown secondary validator without a
+# `default_response`). Disabled by default.
+fail-on-disabled-rules = []
 
 # Deprecated - Support hash from UTF-16 encoded bytes for backward compatibility. Users should use instead standalone hash match action
 utf16_hash_match_action = []

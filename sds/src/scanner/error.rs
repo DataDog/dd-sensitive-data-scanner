@@ -17,6 +17,7 @@ impl From<CreateScannerError> for i64 {
             CreateScannerError::InvalidSuppressions(_) => -6,
             CreateScannerError::InvalidPatternCaptureGroups(_) => -7,
             CreateScannerError::SupportingRuleHasMatchAction => -8,
+            CreateScannerError::RuleDisabled { .. } => -9,
         }
     }
 }
@@ -50,6 +51,10 @@ pub enum CreateScannerError {
     /// A supporting rule has a non-None match action, which is not allowed
     #[error("Supporting rules cannot have a match action other than None")]
     SupportingRuleHasMatchAction,
+    /// A rule couldn't be loaded by this runtime (e.g. an unknown secondary validator without a
+    /// `default_response`). Only returned with the `fail-on-disabled-rules` feature.
+    #[error("Rule {rule_index} is disabled because this runtime cannot load it")]
+    RuleDisabled { rule_index: usize },
 }
 
 #[derive(Debug, PartialEq, Eq, Error)]
