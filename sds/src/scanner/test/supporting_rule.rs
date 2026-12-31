@@ -2,8 +2,8 @@ use crate::match_validation::config_v2::TemplatedMatchString;
 use crate::scanner::{CreateScannerError, RootRuleConfig, ScanOptionBuilder};
 use crate::{
     CustomHttpConfigV2, HttpCallConfig, HttpMethod, HttpRequestConfig, HttpResponseConfig,
-    MatchAction, MatchPairingConfig, MatchValidationType, PairedValidatorConfig, RegexRuleConfig,
-    ResponseCondition, ResponseConditionType, ScannerBuilder, StatusCodeMatcher,
+    MatchAction, MatchPairingConfig, MatchStatus, MatchValidationType, PairedValidatorConfig,
+    RegexRuleConfig, ResponseCondition, ResponseConditionType, ScannerBuilder, StatusCodeMatcher,
 };
 use httpmock::Method::GET;
 use httpmock::MockServer;
@@ -194,5 +194,118 @@ fn test_supporting_rule_with_match_action_is_rejected_at_build_time() {
     assert_eq!(
         result.err().unwrap(),
         CreateScannerError::SupportingRuleHasMatchAction
+    );
+}
+
+fn assert_supporting_rule_used_for_match_pairing_when_overlapped(
+    overlapping_action: MatchAction,
+    expected_content: &str,
+) {
+    let server = MockServer::start();
+
+    let mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/validate")
+            .query_param("secret", "api_key_abc123")
+            .query_param("subdomain", "acme_corp");
+        then.status(200);
+    });
+
+    let supporting_rule = RootRuleConfig::new(RegexRuleConfig::new("\\b[a-z_]+_corp\\b").build())
+        .match_action(MatchAction::None)
+        .is_supporting_rule(true)
+        .third_party_active_checker(MatchValidationType::CustomHttpV2(CustomHttpConfigV2 {
+            provides: Some(vec![PairedValidatorConfig {
+                kind: "vendor_xyz".to_string(),
+                name: "client_subdomain".to_string(),
+            }]),
+            calls: vec![],
+            match_pairing: None,
+        }));
+
+    let overlapping_rule = RootRuleConfig::new(RegexRuleConfig::new("wrapper:[a-z_:]+").build())
+        .match_action(overlapping_action);
+
+    let mut parameters = BTreeMap::new();
+    parameters.insert("client_subdomain".to_string(), "$SUBDOMAIN".to_string());
+
+    let main_rule = RootRuleConfig::new(RegexRuleConfig::new("\\bapi_key_[a-z0-9]+\\b").build())
+        .match_action(MatchAction::None)
+        .third_party_active_checker(MatchValidationType::CustomHttpV2(CustomHttpConfigV2 {
+            match_pairing: Some(MatchPairingConfig {
+                kind: "vendor_xyz".to_string(),
+                parameters,
+            }),
+            provides: None,
+            calls: vec![HttpCallConfig {
+                request: HttpRequestConfig {
+                    endpoint: TemplatedMatchString(format!(
+                        "{}/validate?secret=$MATCH&subdomain=$SUBDOMAIN",
+                        server.base_url()
+                    )),
+                    method: HttpMethod::Get,
+                    hosts: vec![],
+                    headers: BTreeMap::new(),
+                    body: None,
+                    timeout: std::time::Duration::from_secs(3),
+                },
+                response: HttpResponseConfig {
+                    conditions: vec![ResponseCondition {
+                        condition_type: ResponseConditionType::Valid,
+                        status_code: Some(StatusCodeMatcher::Single(200)),
+                        raw_body: None,
+                        body: None,
+                    }],
+                },
+            }],
+        }));
+
+    let scanner = ScannerBuilder::new(&[supporting_rule, overlapping_rule, main_rule])
+        .with_return_matches(true)
+        .build()
+        .unwrap();
+
+    let mut content = "wrapper:acme_corp:tail, key: api_key_abc123".to_string();
+    let matches = scanner
+        .scan_with_options(
+            &mut content,
+            ScanOptionBuilder::new()
+                .with_validate_matching(true)
+                .build(),
+        )
+        .unwrap();
+
+    assert_eq!(content, expected_content);
+    assert!(
+        matches
+            .iter()
+            .all(|rule_match| rule_match.match_value.as_deref() != Some("acme_corp"))
+    );
+    assert_eq!(matches.len(), 2);
+
+    let main_match = matches
+        .iter()
+        .find(|rule_match| rule_match.rule_index == 2)
+        .expect("main rule match should be present");
+    assert_eq!(main_match.match_value.as_deref(), Some("api_key_abc123"));
+    assert_eq!(main_match.match_status, MatchStatus::Valid);
+    mock.assert();
+}
+
+#[test]
+fn test_supporting_rule_used_for_match_pairing_when_overlapped_by_mutating_rule() {
+    assert_supporting_rule_used_for_match_pairing_when_overlapped(
+        MatchAction::Redact {
+            replacement: "[REDACTED]".to_string(),
+        },
+        "[REDACTED], key: api_key_abc123",
+    );
+}
+
+#[test]
+fn test_supporting_rule_used_for_match_pairing_when_overlapped_by_non_mutating_rule() {
+    assert_supporting_rule_used_for_match_pairing_when_overlapped(
+        MatchAction::None,
+        "wrapper:acme_corp:tail, key: api_key_abc123",
     );
 }
