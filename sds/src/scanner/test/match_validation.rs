@@ -512,6 +512,7 @@ fn test_mock_aws_validator() {
     let mock_service_valid = server.mock(|when, then| {
         when.method(POST)
             .path("/")
+            .header("host", server.address().to_string())
             .header("authorization", valid_authorization.to_str().unwrap());
         then.status(200);
     });
