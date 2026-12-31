@@ -346,6 +346,7 @@ pub enum SecondaryValidator {
     Mod661_26checksum,
     Mod97_10checksum,
     MoneroAddress,
+    NanoAddressChecksum,
     NhsCheckDigit,
     NirChecksum,
     NonHexChecker,

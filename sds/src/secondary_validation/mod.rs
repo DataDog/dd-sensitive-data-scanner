@@ -40,6 +40,7 @@ mod lithuanian_personal_identification_number_checksum;
 mod luhn_checksum;
 mod luxembourg_individual_nin_checksum;
 mod monero_address;
+mod nano_address_checksum;
 mod nhs_check_digit;
 mod nir_checksum;
 mod non_hex_checker;
@@ -119,6 +120,7 @@ use crate::secondary_validation::lithuanian_personal_identification_number_check
 pub use crate::secondary_validation::luhn_checksum::LuhnChecksum;
 pub use crate::secondary_validation::luxembourg_individual_nin_checksum::LuxembourgIndividualNINChecksum;
 pub use crate::secondary_validation::monero_address::MoneroAddress;
+pub use crate::secondary_validation::nano_address_checksum::NanoAddressChecksum;
 pub use crate::secondary_validation::nhs_check_digit::NhsCheckDigit;
 pub use crate::secondary_validation::nir_checksum::NirChecksum;
 pub use crate::secondary_validation::non_hex_checker::NonHexChecker;
@@ -351,6 +353,7 @@ impl SecondaryValidator {
             SecondaryValidator::Mod661_26checksum => Arc::new(Mod661_26checksum),
             SecondaryValidator::Mod97_10checksum => Arc::new(Mod97_10checksum),
             SecondaryValidator::MoneroAddress => Arc::new(MoneroAddress),
+            SecondaryValidator::NanoAddressChecksum => Arc::new(NanoAddressChecksum),
             SecondaryValidator::NhsCheckDigit => Arc::new(NhsCheckDigit),
             SecondaryValidator::NirChecksum => Arc::new(NirChecksum),
             SecondaryValidator::NonHexChecker => Arc::new(NonHexChecker),
