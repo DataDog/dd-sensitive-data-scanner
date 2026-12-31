@@ -5,6 +5,10 @@ use tiktoken_rs::cl100k_base_singleton;
 // characters per token, the value is too incompressible to be natural language.
 const MAX_CHARS_PER_TOKEN: f64 = 2.5;
 
+// BPE merging is quadratic on long runs that the tokenizer does not split (e.g. "aaaa..."), so an
+// unbounded match could stall a scan. This is enough characters to tell random data from words.
+const MAX_ANALYZED_CHARS: usize = 1024;
+
 pub struct TokenEfficiencyCheck;
 
 impl TokenEfficiencyCheck {
@@ -25,7 +29,7 @@ impl Default for TokenEfficiencyCheck {
 
 impl Validator for TokenEfficiencyCheck {
     fn is_valid_match(&self, regex_match: &str) -> bool {
-        let value = regex_match.trim();
+        let value = truncate_to_chars(regex_match.trim(), MAX_ANALYZED_CHARS);
         let token_count = cl100k_base_singleton().encode_ordinary(value).len();
         if token_count == 0 {
             return false;
@@ -34,10 +38,19 @@ impl Validator for TokenEfficiencyCheck {
     }
 }
 
+fn truncate_to_chars(value: &str, max_chars: usize) -> &str {
+    match value.char_indices().nth(max_chars) {
+        Some((end, _)) => &value[..end],
+        None => value,
+    }
+}
+
 #[cfg(test)]
 mod test {
     use crate::secondary_validation::Validator;
-    use crate::secondary_validation::token_efficiency::TokenEfficiencyCheck;
+    use crate::secondary_validation::token_efficiency::{
+        MAX_ANALYZED_CHARS, TokenEfficiencyCheck, truncate_to_chars,
+    };
 
     /// Both strings are 32 mixed-case alphanumerics, so a character-frequency measure such as
     /// `EntropyCheck` barely separates them. The BPE vocabulary does: the identifier splits into
@@ -94,5 +107,24 @@ mod test {
     fn rejects_input_without_tokens() {
         assert!(!TokenEfficiencyCheck.is_valid_match(""));
         assert!(!TokenEfficiencyCheck.is_valid_match("   "));
+    }
+
+    #[test]
+    fn ignores_characters_past_the_analysis_limit() {
+        let secret = "k9V@x2L#q7R!m3T$w8Z%h4N^p1D&y6";
+        let analyzed_prefix: String = secret.chars().cycle().take(MAX_ANALYZED_CHARS).collect();
+        let compressible_tail = "a".repeat(10 * MAX_ANALYZED_CHARS);
+
+        assert!(!TokenEfficiencyCheck.is_valid_match(&compressible_tail));
+        assert!(
+            TokenEfficiencyCheck.is_valid_match(&format!("{analyzed_prefix}{compressible_tail}"))
+        );
+    }
+
+    #[test]
+    fn truncates_on_character_boundaries() {
+        assert_eq!(truncate_to_chars("éàü", 2), "éà");
+        assert_eq!(truncate_to_chars("éàü", 3), "éàü");
+        assert_eq!(truncate_to_chars("", 3), "");
     }
 }
