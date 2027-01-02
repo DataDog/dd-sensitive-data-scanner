@@ -13,6 +13,8 @@ Hyperscan development library so they can check every Cargo feature.
 Optional heavy dependencies are behind default-on Cargo features. Build with `--no-default-features`
 to drop them: `third-party-active-checkers` (reqwest, aws-sign-v4) and `token-efficiency-checker`
 (tiktoken-rs and its BPE vocabulary; gates `TokenEfficiencyCheck` and `NonHexPlusTokenEfficiencyChecker`).
+The opt-in `fail-on-disabled-rules` feature makes scanner creation fail instead of silently disabling
+a rule the runtime cannot load.
 
 ## Publishing
 
